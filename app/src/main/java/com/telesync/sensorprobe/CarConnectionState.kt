@@ -6,11 +6,14 @@ import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 
 enum class CarConnectionState {
-    CONNECTED, DISCONNECTED;
+    CONNECTED, WAITING_FOR_APP, DISCONNECTED;
 
     companion object {
-        internal fun resolve(projected: Boolean, activeSession: Boolean) =
-            if (projected && activeSession) CONNECTED else DISCONNECTED
+        internal fun resolve(projected: Boolean, activeSession: Boolean) = when {
+            activeSession -> CONNECTED
+            projected -> WAITING_FOR_APP
+            else -> DISCONNECTED
+        }
     }
 }
 
@@ -19,8 +22,7 @@ object VehicleConnection {
     private val current = MutableLiveData(CarConnectionState.DISCONNECTED)
     val state: LiveData<CarConnectionState> = current
     val connected get() = current.value == CarConnectionState.CONNECTED
-    var projected = false
-        private set
+    private var projected = false
     private var session: Any? = null
     private var connection: CarConnection? = null
 
@@ -28,7 +30,9 @@ object VehicleConnection {
         if (connection != null) return
         connection = CarConnection(context.applicationContext).also {
             it.type.observeForever { type ->
+                val wasProjected = projected
                 projected = type == CarConnection.CONNECTION_TYPE_PROJECTION
+                if (wasProjected && !projected) TripEngine.onDisconnected()
                 publish()
             }
         }
@@ -48,7 +52,8 @@ object VehicleConnection {
 
     private fun publish() {
         val next = CarConnectionState.resolve(projected, session != null)
-        if (next == current.value) return
+        val previous = current.value
+        if (next == previous) return
         if (next == CarConnectionState.DISCONNECTED) TripEngine.onDisconnected()
         current.value = next
     }

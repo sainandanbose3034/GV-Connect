@@ -35,7 +35,7 @@ object GvSettings {
 
 class StopTripReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == TripNotification.STOP) TripEngine.stopTrip()
+        if (intent.action == TripNotification.STOP) TripEngine.togglePause()
     }
 }
 
@@ -74,7 +74,7 @@ object TripNotification {
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val phoneView = PendingIntent.getActivity(context, 80, Intent(context, MainActivity::class.java), flags)
         val stop = PendingIntent.getBroadcast(context, 81, Intent(context, StopTripReceiver::class.java).setAction(STOP), flags)
-        val title = "GV-Connect · Recording"
+        val title = if (TripEngine.state == TripEngine.State.PAUSED) "GV-Connect · Paused" else "GV-Connect · Recording"
         val details = String.format(Locale.US, "%s · %s · %.2f km",
             elapsed(trip.durationMs), TripEngine.speedText, trip.distanceKm)
         val icon = R.drawable.ic_launcher_monochrome
@@ -82,14 +82,16 @@ object TripNotification {
             .setSmallIcon(icon).setContentTitle(title).setContentText(details).setOngoing(true)
             .setColor(0xFF527261.toInt())
             .setOnlyAlertOnce(true).setContentIntent(phoneView)
-            .addAction(icon, "Stop Trip", stop).addAction(icon, "View Trip", phoneView)
+        if (!TripEngine.autoPaused) builder.addAction(icon, TripEngine.pauseAction, stop)
+        builder.addAction(icon, "View Trip", phoneView)
         if (VehicleConnection.connected) {
-            val service = Intent(context, SensorProbeService::class.java)
-            val view = CarPendingIntent.getCarApp(context, 82, service, flags)
-            val carStop = CarPendingIntent.getCarApp(context, 83, Intent(service).setAction(STOP), flags)
-            builder.extend(CarAppExtender.Builder().setChannelId(CHANNEL).setSmallIcon(icon)
+            val view = CarPendingIntent.getCarApp(context, 82, Intent(context, SensorProbeService::class.java), flags)
+            val carStop = CarPendingIntent.getCarApp(context, 83,
+                Intent(context, SensorProbeService::class.java).setAction(STOP), flags)
+            val car = CarAppExtender.Builder().setChannelId(CHANNEL).setSmallIcon(icon)
                 .setContentTitle(title).setContentText(details).setContentIntent(view)
-                .addAction(icon, "Stop Trip", carStop).addAction(icon, "View Trip", view).build())
+            if (!TripEngine.autoPaused) car.addAction(icon, TripEngine.pauseAction, carStop)
+            builder.extend(car.addAction(icon, "View Trip", view).build())
         }
         try {
             manager.notify(ID, builder.build())

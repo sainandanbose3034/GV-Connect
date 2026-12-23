@@ -21,7 +21,7 @@ class TripTest {
         assertEquals(36.0, trip.maxSpeedKmh, 1e-9)
     }
 
-    @Test fun rejectsGapsOverFiveSecondsAndBreaksOnMissingSamples() {
+    @Test fun capsSparseVehicleSamplesAndBreaksOnMissingSamples() {
         val meter = TripMeter(0, 100, driver)
         meter.sample(0, 10.0)
         meter.sample(5000, 10.0)
@@ -29,9 +29,41 @@ class TripTest {
         meter.sample(10500, null)
         meter.sample(11000, 20.0)
         val trip = meter.snapshot(17000, 17100, true)
-        assertEquals(0.05, trip.distanceKm, 1e-9)
-        assertEquals(5000L, trip.movingTimeMs)
+        assertEquals(0.20998, trip.distanceKm, 1e-9)
+        assertEquals(15499L, trip.movingTimeMs)
         assertEquals(4, trip.sampleCount)
+    }
+
+    @Test fun pausedTimeAndOfflineTimeDoNotCarryIntoResumedTrip() {
+        val meter = TripMeter(0, 100, driver)
+        meter.sample(0, 10.0)
+        meter.pause(1000)
+        assertEquals(1000L, meter.snapshot(9000, 9100, true).durationMs)
+        meter.resume(9000)
+        meter.sample(9000, 20.0)
+        val first = meter.snapshot(10000, 10100, true)
+        val resumed = TripMeter(50000, first.startTimeMs, driver, first)
+        resumed.sample(50000, 5.0)
+        val next = resumed.snapshot(51000, 51100, true)
+        assertEquals(first.id, next.id)
+        assertEquals(first.startTimeMs, next.startTimeMs)
+        assertEquals(3000L, next.durationMs)
+        assertEquals(0.035, next.distanceKm, 1e-9)
+    }
+
+    @Test fun recoveryUpdatesOnlyTheMatchingTripAndIsIdempotent() {
+        val meter = TripMeter(0, 100, driver)
+        meter.sample(0, 10.0)
+        val saved = meter.snapshot(1000, 1100, true)
+        val interrupted = meter.snapshot(2000, 2100, true)
+        val legacy = JSONObject("""{"startTimestamp":1,"endTimestamp":99,"distanceKm":3.0}""")
+        val history = org.json.JSONArray().put(legacy).put(TripJson.encode(saved))
+        val checkpoint = org.json.JSONArray().put(TripJson.encode(interrupted))
+        assertTrue(TripJson.recover(history, checkpoint))
+        assertFalse(TripJson.recover(history, checkpoint))
+        assertEquals(2, history.length())
+        assertEquals(legacy.toString(), history.getJSONObject(0).toString())
+        assertEquals(interrupted, TripJson.decode(history.getJSONObject(1), 1))
     }
 
     @Test fun countsHarshEventsWithCooldownAndBoundsScore() {
@@ -81,12 +113,15 @@ class TripTest {
         assertEquals(listOf(old), filterTrips(trips, "default", null))
         assertEquals(listOf(b, a), filterTrips(trips, null, 200))
     }
-    @Test fun liveTripRequiresBothProjectionAndOurSession() {
-        val disconnected = CarConnectionState.DISCONNECTED
-        assertEquals(disconnected, CarConnectionState.resolve(projected = false, activeSession = false))
-        assertEquals(disconnected, CarConnectionState.resolve(projected = true, activeSession = false))
-        assertEquals(disconnected, CarConnectionState.resolve(projected = false, activeSession = true))
-        assertEquals(CarConnectionState.CONNECTED, CarConnectionState.resolve(projected = true, activeSession = true))
+    @Test fun boundSessionTakesPrecedenceOverProjectionProvider() {
+        assertEquals(CarConnectionState.DISCONNECTED,
+            CarConnectionState.resolve(projected = false, activeSession = false))
+        assertEquals(CarConnectionState.WAITING_FOR_APP,
+            CarConnectionState.resolve(projected = true, activeSession = false))
+        assertEquals(CarConnectionState.CONNECTED,
+            CarConnectionState.resolve(projected = false, activeSession = true))
+        assertEquals(CarConnectionState.CONNECTED,
+            CarConnectionState.resolve(projected = true, activeSession = true))
     }
 
     @Test fun migrationDropsOldCoordinatesAndPreservesTripMetrics() {

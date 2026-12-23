@@ -129,7 +129,14 @@ class MainActivity : AppCompatActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            view.updatePadding(left = bars.left, top = bars.top, right = bars.right, bottom = maxOf(bars.bottom, ime.bottom))
+            val platformInsets = insets.toWindowInsets()
+            val cornerInset = if (Build.VERSION.SDK_INT >= 31 && platformInsets != null) {
+                // Put the content rectangle inside the reported corner arcs.
+                val radius = (0..3).maxOf { platformInsets.getRoundedCorner(it)?.radius ?: 0 }
+                kotlin.math.ceil(radius * (1.0 - 1.0 / kotlin.math.sqrt(2.0))).toInt()
+            } else 0
+            view.updatePadding(left = maxOf(bars.left, cornerInset), top = maxOf(bars.top, cornerInset),
+                right = maxOf(bars.right, cornerInset), bottom = maxOf(bars.bottom, ime.bottom, cornerInset))
             insets
         }
         setContentView(root)
@@ -251,10 +258,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun disconnectedPage() = column().apply {
+        val awaitingApp = VehicleConnection.state.value == CarConnectionState.WAITING_FOR_APP
         addView(card(column(22).apply {
-            addView(label("Connect to a Car", 25f).apply { ViewCompat.setAccessibilityHeading(this, true) })
-            addView(label("Connect your phone to the Grand Vitara via Android Auto to view live speed and record trips.", 16f))
-            addView(label("Open GV-Connect on the head unit to activate vehicle telemetry.", 14f))
+            val title = if (awaitingApp) "Open GV-Connect on Android Auto" else "Connect to a Car"
+            addView(label(title, 25f).apply { ViewCompat.setAccessibilityHeading(this, true) })
+            val message = if (awaitingApp) {
+                "Android Auto is connected. Open GV-Connect from the car launcher to start the vehicle speed feed."
+            } else {
+                "Connect your phone to the Grand Vitara via Android Auto to view live speed and record trips."
+            }
+            addView(label(message, 16f))
             for (index in 0 until childCount) {
                 (getChildAt(index) as TextView).setTextColor(themeColor(com.google.android.material.R.attr.colorOnPrimaryContainer))
             }
@@ -266,7 +279,7 @@ class MainActivity : AppCompatActivity() {
     private data class LiveViews(
         val driver: Chip, val status: Chip, val motion: TextView, val source: TextView,
         val speed: Metric, val distance: Metric, val average: Metric, val max: Metric, val smoothness: Metric,
-        val toggle: MaterialButton
+        val toggle: MaterialButton, val resumePrevious: MaterialButton
     ) {
         fun stopAnimations() {
             listOf(speed, distance, average, max, smoothness).forEach(Metric::cancel)
@@ -294,7 +307,7 @@ class MainActivity : AppCompatActivity() {
         val smoothness = Metric(numericLabel(25f), 0, " / 100")
         val toggle = button("Start Trip") {
             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            if (TripEngine.state == TripEngine.State.RECORDING) TripEngine.stopTrip()
+            if (TripEngine.active) TripEngine.togglePause()
             else TripEngine.startTrip(this@MainActivity)
             updateLive()
         }.apply {
@@ -303,6 +316,10 @@ class MainActivity : AppCompatActivity() {
             cornerRadius = dp(18)
         }
 
+        val resumePrevious = button("Resume Previous Trip") {
+            TripEngine.startTrip(this@MainActivity, resumePrevious = true)
+            updateLive()
+        }
         val primary = column(if (shortWindow) 14 else 18).apply {
             addView(driverChip)
             addView(status)
@@ -310,6 +327,7 @@ class MainActivity : AppCompatActivity() {
             addView(source)
             addView(motion)
             addView(toggle, LinearLayout.LayoutParams(-1, -2))
+            addView(resumePrevious, LinearLayout.LayoutParams(-1, -2))
         }
         val tripMetrics = column(if (shortWindow) 10 else 14).apply {
             addView(metricRow("Distance", distance.view, "Smoothness", smoothness.view))
@@ -327,7 +345,7 @@ class MainActivity : AppCompatActivity() {
             addView(hero)
             addView(metrics)
         }
-        live = LiveViews(driverChip, status, motion, source, speed, distance, average, maximum, smoothness, toggle)
+        live = LiveViews(driverChip, status, motion, source, speed, distance, average, maximum, smoothness, toggle, resumePrevious)
         updateLive()
     }
 
@@ -353,7 +371,7 @@ class MainActivity : AppCompatActivity() {
         val trip = TripEngine.trip
         val recording = TripEngine.state == TripEngine.State.RECORDING
         val selected = DriverRepository.active
-        setText(ui.driver, if (recording) "Driver · ${trip?.driverName}" else selected?.let { "Driver · ${it.name}" }
+        setText(ui.driver, if (TripEngine.active) "Driver · ${trip?.driverName}" else selected?.let { "Driver · ${it.name}" }
             ?: if (DriverRepository.error) "Could not load drivers" else "Loading drivers")
         ui.driver.isEnabled = selected != null
         setText(ui.status, "${TripEngine.state} · ${elapsed(trip?.durationMs ?: 0)}")
@@ -365,7 +383,11 @@ class MainActivity : AppCompatActivity() {
         ui.average.show(trip?.avgSpeedKmh ?: 0.0)
         ui.max.show(trip?.maxSpeedKmh ?: 0.0)
         ui.smoothness.show(trip?.smoothnessScore?.toDouble())
-        val target = if (recording) "Stop Trip" else "Start Trip"
+        val target = when (TripEngine.state) {
+            TripEngine.State.RECORDING, TripEngine.State.PAUSED -> TripEngine.pauseAction
+            TripEngine.State.IDLE -> "Start Trip"
+        }
+        ui.resumePrevious.visibility = if (!TripEngine.active && TripEngine.previousTrip != null) View.VISIBLE else View.GONE
         if (ui.toggle.text != target || ui.toggle.tag == null) {
             ui.toggle.tag = recording
             ui.status.chipBackgroundColor = ColorStateList.valueOf(
@@ -384,7 +406,8 @@ class MainActivity : AppCompatActivity() {
                 ui.toggle.animate().scaleX(1f).scaleY(1f).setDuration(180).start()
             }
         }
-        ui.toggle.isEnabled = recording || selected != null
+        ui.toggle.isEnabled = !TripEngine.autoPaused && (TripEngine.active || TripEngine.canStart)
+        ui.resumePrevious.isEnabled = TripEngine.canStart
     }
 
     private fun pickDriver() {

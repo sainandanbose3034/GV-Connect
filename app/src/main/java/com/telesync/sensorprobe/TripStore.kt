@@ -30,6 +30,26 @@ internal object TripJson {
         return changed
     }
 
+    fun upsert(data: JSONArray, trip: Trip) {
+        val index = (0 until data.length()).firstOrNull {
+            data.optJSONObject(it)?.optString("id") == trip.id
+        } ?: data.length()
+        data.put(index, encode(trip))
+    }
+
+    fun recover(data: JSONArray, checkpoint: JSONArray): Boolean {
+        val interrupted = checkpoint.optJSONObject(0) ?: return false
+        val trip = decode(interrupted, 0)
+        if (trip.sampleCount == 0) return false
+        val savedEnd = (0 until data.length()).firstNotNullOfOrNull { index ->
+            val row = data.optJSONObject(index)?.takeIf { it.optString("id") == trip.id }
+            row?.let { decode(it, index).endTimeMs }
+        }
+        if (savedEnd != null && savedEnd >= trip.endTimeMs) return false
+        upsert(data, trip)
+        return true
+    }
+
     fun encode(t: Trip) = JSONObject()
         .put("id", t.id).put("driverId", t.driverId).put("driverName", t.driverName)
         .put("startTimeMs", t.startTimeMs).put("endTimeMs", t.endTimeMs).put("durationMs", t.durationMs)
@@ -55,25 +75,60 @@ internal object TripJson {
 
 object TripStore {
     private lateinit var file: AtomicFile
+    private lateinit var recovery: AtomicFile
+    var saved: List<Trip> = emptyList()
+        private set
     val listeners = mutableSetOf<() -> Unit>()
     fun initialize(context: Context) {
         if (::file.isInitialized) return
         file = AtomicFile(File(context.filesDir, "trips.json"))
+        recovery = AtomicFile(File(context.filesDir, "active-trip.json"))
         Disk.execute {
             runCatching {
                 val data = Disk.read(file)
-                if (TripJson.removeLegacyCoordinates(data)) Disk.write(file, data)
-            }.onFailure { android.util.Log.w("GV-Connect", "Could not remove legacy coordinate keys", it) }
+                val migrated = TripJson.removeLegacyCoordinates(data)
+                val checkpoint = runCatching { Disk.read(recovery) }
+                    .onFailure { android.util.Log.w("GV-Connect", "Could not read trip checkpoint", it) }
+                    .getOrNull()
+                val restored = checkpoint?.let { TripJson.recover(data, it) } == true
+                if (restored || migrated) Disk.write(file, data)
+                if (checkpoint != null && checkpoint.length() > 0) recovery.delete()
+                publish(data)
+            }.onFailure { android.util.Log.w("GV-Connect", "Could not initialize trip history", it) }
         }
     }
-    fun append(trip: Trip, done: (Boolean) -> Unit) = update(done) {
-        Disk.write(file, Disk.read(file).put(TripJson.encode(trip)))
-    }
-    fun clear(done: (Boolean) -> Unit) = update(done) { Disk.write(file, JSONArray()) }
-    private fun update(done: (Boolean) -> Unit, action: () -> Unit) {
+    fun checkpoint(trip: Trip) {
         Disk.execute {
-            val ok = runCatching(action).isSuccess
-            Disk.main.post { done(ok); if (ok) listeners.toList().forEach { it() } }
+            runCatching { Disk.write(recovery, JSONArray().put(TripJson.encode(trip))) }
+                .onFailure { android.util.Log.w("GV-Connect", "Could not checkpoint trip", it) }
+        }
+    }
+
+    private fun publish(data: JSONArray) {
+        val trips = List(data.length()) { TripJson.decode(data.getJSONObject(it), it) }
+            .sortedByDescending { it.endTimeMs }
+        Disk.main.post {
+            saved = trips
+            listeners.toList().forEach { it() }
+        }
+    }
+
+    fun append(trip: Trip, done: (Boolean) -> Unit) = update(done) {
+        Disk.read(file).also {
+            TripJson.upsert(it, trip)
+            Disk.write(file, it)
+            recovery.delete()
+        }
+    }
+
+    fun clear(done: (Boolean) -> Unit) = update(done) {
+        JSONArray().also { Disk.write(file, it) }
+    }
+
+    private fun update(done: (Boolean) -> Unit, action: () -> JSONArray) {
+        Disk.execute {
+            val ok = runCatching { publish(action()) }.isSuccess
+            Disk.main.post { done(ok) }
         }
     }
     fun load(done: (List<Trip>?) -> Unit) {

@@ -23,8 +23,8 @@ class SensorProbeService : CarAppService() {
         init {
             lifecycle.addObserver(object : DefaultLifecycleObserver {
                 override fun onCreate(owner: LifecycleOwner) {
-                    TripEngine.attach(carContext)
                     VehicleConnection.sessionStarted(owner)
+                    TripEngine.attach(carContext)
                 }
 
                 override fun onDestroy(owner: LifecycleOwner) {
@@ -34,12 +34,12 @@ class SensorProbeService : CarAppService() {
         }
 
         override fun onCreateScreen(intent: Intent): Screen {
-            if (intent.action == TripNotification.STOP) TripEngine.stopTrip()
+            if (intent.action == TripNotification.STOP) TripEngine.togglePause()
             return SensorProbeScreen(carContext).also { screen = it }
         }
 
         override fun onNewIntent(intent: Intent) {
-            if (intent.action == TripNotification.STOP) TripEngine.stopTrip()
+            if (intent.action == TripNotification.STOP) TripEngine.togglePause()
             screen?.invalidate()
         }
 
@@ -52,7 +52,7 @@ class SensorProbeService : CarAppService() {
 class SensorProbeScreen(context: CarContext) : Screen(context) {
     private val hud = CarHud(context)
     private val appManager = context.getCarService(AppManager::class.java)
-    private var lastControlState: Pair<Boolean, Boolean>? = null
+    private var lastControlState: Triple<TripEngine.State, Boolean, Boolean>? = null
     private val update = object : Runnable {
         override fun run() {
             refreshHud()
@@ -81,15 +81,18 @@ class SensorProbeScreen(context: CarContext) : Screen(context) {
         if (lastControlState != next) invalidate()
     }
 
-    private fun controlState() = (TripEngine.state == TripEngine.State.RECORDING) to
-        (VehicleConnection.connected && DriverRepository.active != null)
+    private fun controlState() = Triple(TripEngine.state,
+        TripEngine.canStart, TripEngine.autoPaused)
 
     override fun onGetTemplate(): Template {
-        val (recording, canStart) = controlState().also { lastControlState = it }
-        val toggle = Action.Builder().setTitle(if (recording) "Stop Trip" else "Start Trip")
-            .setEnabled(recording || canStart)
+        val (state, canStart, autoPaused) = controlState().also { lastControlState = it }
+        val toggle = Action.Builder().setTitle(when (state) {
+            TripEngine.State.RECORDING, TripEngine.State.PAUSED -> TripEngine.pauseAction
+            TripEngine.State.IDLE -> "Start Trip"
+        })
+            .setEnabled(!autoPaused && (TripEngine.active || canStart))
             .setOnClickListener {
-                if (TripEngine.state == TripEngine.State.RECORDING) TripEngine.stopTrip()
+                if (TripEngine.active) TripEngine.togglePause()
                 else TripEngine.startTrip(carContext)
                 refreshHud()
             }.build()

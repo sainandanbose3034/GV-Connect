@@ -8,6 +8,7 @@ import android.view.Surface
 import androidx.car.app.CarContext
 import androidx.car.app.SurfaceCallback
 import androidx.car.app.SurfaceContainer
+import java.util.Date
 import java.util.Locale
 
 internal class CarHud(private val context: CarContext) : SurfaceCallback {
@@ -19,6 +20,7 @@ internal class CarHud(private val context: CarContext) : SurfaceCallback {
     private val stable = Rect()
     private val bounds = Rect()
     private val clip = Rect()
+    private val timeFormat = android.text.format.DateFormat.getTimeFormat(context)
     private var surface: Surface? = null
     private var density = 1f
     private var speed = ""
@@ -27,6 +29,10 @@ internal class CarHud(private val context: CarContext) : SurfaceCallback {
     private var average = ""
     private var driver = ""
     private var recording = false
+    private var tripId: String? = null
+    private var lastState = TripEngine.State.IDLE
+    private var startLabel = ""
+    private var endLabel = ""
 
     override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) {
         val next = surfaceContainer.surface
@@ -73,8 +79,19 @@ internal class CarHud(private val context: CarContext) : SurfaceCallback {
         timer = elapsed(trip?.durationMs ?: 0)
         distance = String.format(Locale.US, "%.2f km", trip?.distanceKm ?: 0.0)
         average = String.format(Locale.US, "Avg %.1f km/h", trip?.avgSpeedKmh ?: 0.0)
-        driver = TripEngine.tripDriver?.name.orEmpty()
-        recording = TripEngine.state == TripEngine.State.RECORDING
+        val state = TripEngine.state
+        recording = state == TripEngine.State.RECORDING
+        driver = trip?.driverName ?: TripEngine.tripDriver?.name.orEmpty()
+        if (trip?.id != tripId || state != lastState) {
+            tripId = trip?.id
+            lastState = state
+            startLabel = trip?.let { "Started ${timeFormat.format(Date(it.startTimeMs))}" }.orEmpty()
+            endLabel = when (state) {
+                TripEngine.State.PAUSED -> "Paused"
+                TripEngine.State.RECORDING -> ""
+                TripEngine.State.IDLE -> trip?.let { "Ended ${timeFormat.format(Date(it.endTimeMs))}" }.orEmpty()
+            }
+        }
         render()
     }
 
@@ -115,20 +132,26 @@ internal class CarHud(private val context: CarContext) : SurfaceCallback {
         val centerX = bounds.exactCenterX()
         val centerY = bounds.exactCenterY()
         val scale = minOf(width / (if (compact) 230f else 370f),
-            height / (if (compact) 118f else 222f), density * if (compact) 1.3f else 1.6f)
+            height / (if (compact) 150f else 250f), density * if (compact) 1.3f else 1.6f)
         val textWidth = width - 16 * scale
         if (compact) {
-            drawLine(canvas, speed, centerX, centerY - 20 * scale, 44 * scale, textWidth, main, true)
-            drawLine(canvas, timer, centerX, centerY + 22 * scale, 21 * scale, textWidth, main, true)
-            drawLine(canvas, distance, centerX, centerY + 45 * scale, 18 * scale, textWidth, secondary, false)
-            drawDot(canvas, centerX, centerY - 49 * scale, scale, dark)
+            drawDot(canvas, centerX, centerY - 63 * scale, scale, dark)
+            drawLine(canvas, speed, centerX, centerY - 34 * scale, 40 * scale, textWidth, main, true)
+            drawLine(canvas, timer, centerX - width * .23f, centerY + 5 * scale, 20 * scale, width * .44f, main, true)
+            drawLine(canvas, distance, centerX + width * .23f, centerY + 5 * scale, 20 * scale, width * .44f, main, true)
+            drawLine(canvas, startLabel, centerX, centerY + 34 * scale, 16 * scale, textWidth, secondary, false)
+            drawLine(canvas, endLabel, centerX, centerY + 55 * scale, 16 * scale, textWidth, secondary, false)
         } else {
-            drawLine(canvas, driver, centerX, centerY - 86 * scale, 18 * scale, textWidth, secondary, false)
-            drawLine(canvas, speed, centerX, centerY - 29 * scale, 60 * scale, textWidth, main, true)
-            drawDot(canvas, centerX, centerY + 13 * scale, scale, dark)
-            drawLine(canvas, timer, centerX - width * .23f, centerY + 46 * scale, 25 * scale, width * .44f, main, true)
-            drawLine(canvas, distance, centerX + width * .23f, centerY + 46 * scale, 25 * scale, width * .44f, main, true)
-            drawLine(canvas, average, centerX, centerY + 82 * scale, 21 * scale, textWidth, secondary, false)
+            drawLine(canvas, driver, centerX, centerY - 102 * scale, 18 * scale, textWidth, secondary, false)
+            drawLine(canvas, speed, centerX, centerY - 51 * scale, 60 * scale, textWidth, main, true)
+            drawDot(canvas, centerX, centerY - 10 * scale, scale, dark)
+            drawLine(canvas, timer, centerX - width * .23f, centerY + 22 * scale, 25 * scale, width * .44f, main, true)
+            drawLine(canvas, distance, centerX + width * .23f, centerY + 22 * scale, 25 * scale, width * .44f, main, true)
+            drawLine(canvas, average, centerX, centerY + 57 * scale, 21 * scale, textWidth, secondary, false)
+            val timingWidth = if (endLabel.isEmpty()) textWidth else width * .44f
+            val startX = if (endLabel.isEmpty()) centerX else centerX - width * .23f
+            drawLine(canvas, startLabel, startX, centerY + 94 * scale, 18 * scale, timingWidth, secondary, false)
+            drawLine(canvas, endLabel, centerX + width * .23f, centerY + 94 * scale, 18 * scale, timingWidth, secondary, false)
         }
         canvas.restore()
     }

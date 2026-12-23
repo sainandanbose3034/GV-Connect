@@ -18,3 +18,5 @@ keystore.properties
 /.aws/
 /.codex/
 /gvlog.pdf
+
+/archive/sensor-probe/build/

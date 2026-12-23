@@ -61,7 +61,8 @@ class GvTripWidgetProvider : AppWidgetProvider() {
             val primaryText: Int,
             val secondaryText: Int,
             val accent: Int,
-            val rimTint: Int
+            val rimTint: Int,
+            val surfaceTint: Int
         )
 
         private fun resolvePalette(context: Context): WidgetPalette {
@@ -76,6 +77,10 @@ class GvTripWidgetProvider : AppWidgetProvider() {
                     if (dark) android.R.color.system_accent1_100
                     else android.R.color.system_accent1_400
                 )
+                val surface = context.getColor(
+                    if (dark) android.R.color.system_accent1_900
+                    else android.R.color.system_accent1_100
+                )
                 val main = context.getColor(
                     if (dark) android.R.color.system_neutral1_50
                     else android.R.color.system_neutral1_900
@@ -84,15 +89,17 @@ class GvTripWidgetProvider : AppWidgetProvider() {
                     if (dark) android.R.color.system_neutral2_200
                     else android.R.color.system_neutral2_700
                 )
-                WidgetPalette(dark, main, sub, accent, rim)
+                WidgetPalette(dark, main, sub, accent, rim, (surface and 0x00FFFFFF) or 0x80000000.toInt())
             } else {
                 val theme = GvTheme.select(GvSettings.accentTheme(context))
+                val surface = if (dark) theme.heroDarkTint else theme.heroLightTint
                 WidgetPalette(
                     dark = dark,
                     primaryText = if (dark) 0xFFF4F7F4.toInt() else 0xFF10281C.toInt(),
                     secondaryText = if (dark) 0xFFB7CEBE.toInt() else 0xFF365645.toInt(),
                     accent = if (dark) theme.darkAccent else theme.lightAccent,
-                    rimTint = if (dark) theme.darkRim else theme.lightRim
+                    rimTint = if (dark) theme.darkRim else theme.lightRim,
+                    surfaceTint = (surface and 0x00FFFFFF) or 0x80000000.toInt()
                 )
             }
         }
@@ -220,7 +227,11 @@ class GvTripWidgetProvider : AppWidgetProvider() {
             val chamfer = (20f * density).coerceAtMost(minOf(w, h) * 0.24f)
             val rimAlphaTint = (palette.rimTint and 0x00FFFFFF) or (if (palette.dark) 0x5A000000 else 0x48000000)
 
-            // Single completely transparent 45-degree chamfered glass rectangle.
+            // 50%-opacity app-theme fill inside the 45-degree chamfered glass panel.
+            val fillPath = android.graphics.Path()
+            GlassCanvas.buildChamferPath(fillPath, cardRect, chamfer)
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.surfaceTint }
+            canvas.drawPath(fillPath, fillPaint)
             GlassCanvas.drawChamferedPanel(canvas, cardRect, palette.dark, chamfer, stroke, rimAlphaTint)
 
             val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)

@@ -21,6 +21,10 @@ class GvApplication : Application() {
         DriverRepository.initialize(this)
         TripStore.initialize(this)
         VehicleConnection.initialize(this)
+        TripEngine.setAutoPauseDelayMs(GvSettings.autoPauseSeconds(this) * 1000L)
+        TripEngine.setAutoStartEnabled(GvSettings.autoStart(this))
+        DriverPrompt.setEnabled(GvSettings.promptDriver(this))
+        GvTheme.select(GvSettings.accentTheme(this))
         DynamicColors.applyToActivitiesIfAvailable(this,
             com.google.android.material.color.DynamicColorsOptions.Builder()
                 .setPrecondition { activity, _ -> GvSettings.matchPhone(activity) }.build())
@@ -28,9 +32,37 @@ class GvApplication : Application() {
 }
 
 object GvSettings {
+    val autoPauseOptions = listOf(15, 30, 60, 120, 0)
+    const val DEFAULT_AUTO_PAUSE_SECONDS = 120
     private fun prefs(context: Context) = context.getSharedPreferences("gv_settings", Context.MODE_PRIVATE)
     fun matchPhone(context: Context) = prefs(context).getBoolean("dynamic", false)
     fun set(context: Context, key: String, value: Boolean) = prefs(context).edit().putBoolean(key, value).apply()
+    fun autoPauseSeconds(context: Context): Int =
+        prefs(context).getInt("auto_pause_seconds", DEFAULT_AUTO_PAUSE_SECONDS)
+            .takeIf { it in autoPauseOptions } ?: DEFAULT_AUTO_PAUSE_SECONDS
+    fun setAutoPauseSeconds(context: Context, seconds: Int) {
+        val value = seconds.takeIf { it in autoPauseOptions } ?: DEFAULT_AUTO_PAUSE_SECONDS
+        prefs(context).edit().putInt("auto_pause_seconds", value).apply()
+        TripEngine.setAutoPauseDelayMs(value * 1000L)
+    }
+    fun autoStart(context: Context): Boolean = prefs(context).getBoolean("auto_start", false)
+    fun setAutoStart(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean("auto_start", enabled).apply()
+        TripEngine.setAutoStartEnabled(enabled)
+    }
+    fun promptDriver(context: Context): Boolean = prefs(context).getBoolean("prompt_driver", true)
+    fun setPromptDriver(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean("prompt_driver", enabled).apply()
+        DriverPrompt.setEnabled(enabled)
+    }
+    fun accentTheme(context: Context): String =
+        prefs(context).getString("accent_theme", GvTheme.presets.first().name)
+            ?.takeIf { name -> GvTheme.presets.any { it.name == name } } ?: GvTheme.presets.first().name
+    fun setAccentTheme(context: Context, name: String) {
+        val selected = GvTheme.select(name)
+        prefs(context).edit().putString("accent_theme", selected.name).apply()
+        GvTripWidgetProvider.refresh(context)
+    }
 }
 
 class StopTripReceiver : BroadcastReceiver() {
@@ -48,6 +80,7 @@ object TripNotification {
         override fun run() {
             val context = application ?: return
             publish(context)
+            GvTripWidgetProvider.refresh(context)
             Disk.main.postDelayed(this, 5000)
         }
     }

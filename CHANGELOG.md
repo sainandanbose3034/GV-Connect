@@ -1,5 +1,14 @@
 # GV-Connect changelog
 
+## 1.1.4
+
+- Added a **45°-chamfered transparent glass panel** design with clean typography sitting directly on the glass for the Android Auto HUD, the phone **Live Trip** screen, and the home-screen widget.
+- Added a **resizable home-screen widget** (`GvTripWidgetProvider`) that follows the phone's Material You theme (or the chosen HUD accent theme) and exposes a Start/Pause/Resume action.
+- Added **HUD & card theme** presets under **Settings → Appearance**: `Sage` (default), `Ocean`, `Amber`, `Crimson`, and `Graphite`.
+- Added **Auto-pause delay** selector under **Settings → Sensors & alerts** (`15 seconds`, `30 seconds`, `1 minute`, `2 minutes (default)`, `Off`).
+- Added **Auto-start trip above 15 km/h** toggle under **Settings → Sensors & alerts**.
+- Added **Ask for driver on Android Auto connect** prompt (with Settings toggle, default on) on both Android Auto and the phone, returning straight to the home screen after selection.
+
 ## 1.1.3
 
 - Fixed a crash when Android Auto built the trip notification. Its View and Pause/Resume actions now use separate car service intents.

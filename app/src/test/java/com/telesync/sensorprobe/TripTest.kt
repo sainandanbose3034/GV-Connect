@@ -124,6 +124,47 @@ class TripTest {
             CarConnectionState.resolve(projected = true, activeSession = true))
     }
 
+    @Test fun themePresetSelectionFallsBackToSage() {
+        assertEquals("Ocean", GvTheme.select("Ocean").name)
+        assertEquals("amber", GvTheme.select("amber").name.lowercase())
+        assertEquals("Sage", GvTheme.select("unknown-theme").name)
+        assertEquals("Sage", GvTheme.current.name)
+    }
+
+    @Test fun driverPromptShowsOncePerConnectionWhenNoTripIsActive() {
+        assertFalse(shouldPromptDriver(connected = false, tripActive = false, pickedForConnection = false))
+        assertFalse(shouldPromptDriver(connected = true, tripActive = false, pickedForConnection = false, enabled = false))
+        assertTrue(shouldPromptDriver(connected = true, tripActive = false, pickedForConnection = false))
+        assertFalse(shouldPromptDriver(connected = true, tripActive = true, pickedForConnection = false))
+        assertFalse(shouldPromptDriver(connected = true, tripActive = false, pickedForConnection = true))
+    }
+
+    @Test fun autoStartTriggersOnCrossingAboveFifteenKmh() {
+        assertFalse(shouldAutoStart(enabled = false, active = false, canStart = true,
+            previousSpeedMps = 0.0, currentSpeedMps = 20.0 / 3.6))
+        assertFalse(shouldAutoStart(enabled = true, active = true, canStart = false,
+            previousSpeedMps = 0.0, currentSpeedMps = 20.0 / 3.6))
+        assertFalse(shouldAutoStart(enabled = true, active = false, canStart = false,
+            previousSpeedMps = 0.0, currentSpeedMps = 20.0 / 3.6))
+        assertFalse(shouldAutoStart(enabled = true, active = false, canStart = true,
+            previousSpeedMps = 14.0 / 3.6, currentSpeedMps = 15.0 / 3.6))
+        assertTrue(shouldAutoStart(enabled = true, active = false, canStart = true,
+            previousSpeedMps = 14.0 / 3.6, currentSpeedMps = 15.5 / 3.6))
+        assertTrue(shouldAutoStart(enabled = true, active = false, canStart = true,
+            previousSpeedMps = null, currentSpeedMps = 20.0 / 3.6))
+        assertFalse(shouldAutoStart(enabled = true, active = false, canStart = true,
+            previousSpeedMps = 20.0 / 3.6, currentSpeedMps = 25.0 / 3.6))
+    }
+
+    @Test fun autoPauseRespectsConfiguredDelayAndOffSetting() {
+        assertFalse(shouldAutoPause(null, 200_000L, 15_000L))
+        assertFalse(shouldAutoPause(0L, 200_000L, 0L))
+        assertFalse(shouldAutoPause(10_000L, 24_999L, 15_000L))
+        assertTrue(shouldAutoPause(10_000L, 25_000L, 15_000L))
+        assertFalse(shouldAutoPause(0L, 119_999L, 120_000L))
+        assertTrue(shouldAutoPause(0L, 120_000L, 120_000L))
+    }
+
     @Test fun migrationDropsOldCoordinatesAndPreservesTripMetrics() {
         val old = JSONObject("""{"distanceKm":6.2,"breadcrumbs":[[12,77]],"lastParkedLat":12,"lastParkedLng":77}""")
         val rows = org.json.JSONArray().put(old)

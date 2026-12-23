@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">GV-Connect</string>
+    <string name="widget_description">Resizable transparent glass trip widget styled with your phone\'s Material You theme.</string>
 </resources>

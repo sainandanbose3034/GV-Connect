@@ -101,11 +101,25 @@ internal class TripMeter(private val start: Long, private val wallStart: Long,
     }
 }
 
+internal const val AUTO_START_SPEED_MPS = 15.0 / 3.6
+
+internal fun shouldAutoPause(stationarySince: Long?, now: Long, delayMs: Long): Boolean =
+    delayMs > 0L && stationarySince != null && now - stationarySince >= delayMs
+
+internal fun shouldAutoStart(enabled: Boolean, active: Boolean, canStart: Boolean,
+                             previousSpeedMps: Double?, currentSpeedMps: Double): Boolean =
+    enabled && !active && canStart &&
+        currentSpeedMps > AUTO_START_SPEED_MPS &&
+        (previousSpeedMps == null || previousSpeedMps <= AUTO_START_SPEED_MPS)
+
 object TripEngine {
     enum class State { IDLE, RECORDING, PAUSED }
     private var manualPause = false
     private var parked = false
     private var stationarySince: Long? = null
+    private var autoPauseDelayMs = 120_000L
+    private var autoStartEnabled = false
+    private var appContext: Context? = null
     private var lastCheckpoint: Long? = null
     val autoPaused get() = active && parked && !manualPause
     val pauseAction get() = when {
@@ -152,6 +166,7 @@ object TripEngine {
         saveFailed = false
         checkpoint(now, force = true)
         TripNotification.start(context)
+        GvTripWidgetProvider.refresh(context)
     }
 
     fun togglePause() {
@@ -164,6 +179,7 @@ object TripEngine {
         val current = meter ?: return
         if (parked || manualPause) current.pause(now) else current.resume(now)
         checkpoint(now, force = true)
+        appContext?.let { GvTripWidgetProvider.refresh(it) }
     }
 
     private fun checkpoint(now: Long, force: Boolean = false) {
@@ -173,17 +189,42 @@ object TripEngine {
         TripStore.checkpoint(current.snapshot(now, System.currentTimeMillis(), true))
     }
 
+    fun setAutoPauseDelayMs(delayMs: Long) {
+        autoPauseDelayMs = delayMs.coerceAtLeast(0L)
+        if (!active) return
+        val now = SystemClock.elapsedRealtime()
+        val stationary = autoPauseDelayMs > 0L && reading != null &&
+            now - received <= 5000 && shouldAutoPause(stationarySince, now, autoPauseDelayMs)
+        if (parked != stationary && (autoPauseDelayMs == 0L || stationary)) {
+            parked = stationary
+            applyPause(now)
+        }
+    }
+
+    fun setAutoStartEnabled(enabled: Boolean) {
+        autoStartEnabled = enabled
+    }
+
     private fun speed(now: Long, mps: Double) {
+        val previousSpeed = reading
         if (mps > 1.0 / 3.6 || now - received > 5000 || reading == null) stationarySince = null
         if (mps <= 1.0 / 3.6 && stationarySince == null) stationarySince = now
         reading = mps
         received = now
-        val stationary = stationarySince?.let { now - it >= 120_000 } == true
+        var autoStarted = false
+        if (shouldAutoStart(autoStartEnabled, active, canStart, previousSpeed, mps)) {
+            appContext?.let {
+                parked = false
+                startTrip(it)
+                autoStarted = active
+            }
+        }
+        val stationary = shouldAutoPause(stationarySince, now, autoPauseDelayMs)
         if (parked != stationary) {
             parked = stationary
             applyPause(now)
         }
-        if (state == State.RECORDING) meter?.sample(now, mps)
+        if (!autoStarted && state == State.RECORDING) meter?.sample(now, mps)
         checkpoint(now)
     }
 
@@ -198,11 +239,13 @@ object TripEngine {
                 saveFailed = !it
             }
             TripNotification.stop()
+            appContext?.let { GvTripWidgetProvider.refresh(it) }
         }
         reading = null
         parked = false
         stationarySince = null
         status = "Waiting for vehicle speed"
+        appContext?.let { GvTripWidgetProvider.refresh(it) }
     }
 
     private fun CarValue<Float>.validSpeed() =
@@ -210,6 +253,7 @@ object TripEngine {
 
     fun attach(context: CarContext) {
         detach()
+        appContext = context.applicationContext
         val generation = carGeneration
         val hardware = context.getCarService(CarHardwareManager::class.java)
         val info = hardware.carInfo
@@ -265,6 +309,7 @@ object TripEngine {
 
     fun detach() {
         carGeneration++
+        appContext = null
         disconnect.forEach { runCatching(it) }
         disconnect.clear()
         reading = null

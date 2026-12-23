@@ -3,6 +3,7 @@ package com.telesync.sensorprobe
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.Surface
 import androidx.car.app.CarContext
@@ -20,6 +21,7 @@ internal class CarHud(private val context: CarContext) : SurfaceCallback {
     private val stable = Rect()
     private val bounds = Rect()
     private val clip = Rect()
+    private val panelRect = RectF()
     private val timeFormat = android.text.format.DateFormat.getTimeFormat(context)
     private var surface: Surface? = null
     private var density = 1f
@@ -118,6 +120,7 @@ internal class CarHud(private val context: CarContext) : SurfaceCallback {
         val main = if (dark) 0xFFF4F7F4.toInt() else 0xFF10281C.toInt()
         val secondary = if (dark) 0xFFB7CEBE.toInt() else 0xFF365645.toInt()
         canvas.drawColor(background)
+        GlassCanvas.drawAmbientBackdrop(canvas, canvas.width.toFloat(), canvas.height.toFloat(), dark)
         bounds.set(0, 0, canvas.width, canvas.height)
         if (!visible.isEmpty && !bounds.intersect(visible)) return
         if (!stable.isEmpty) {
@@ -132,39 +135,53 @@ internal class CarHud(private val context: CarContext) : SurfaceCallback {
         val centerX = bounds.exactCenterX()
         val centerY = bounds.exactCenterY()
         val scale = minOf(width / (if (compact) 230f else 370f),
-            height / (if (compact) 150f else 250f), density * if (compact) 1.3f else 1.6f)
-        val textWidth = width - 16 * scale
+            height / (if (compact) 160f else 258f), density * if (compact) 1.3f else 1.6f)
+        val stroke = (1.25f * scale).coerceIn(1.1f, 2f)
+        val marginX = if (compact) 8f * scale else 18f * scale
+        val marginY = if (compact) 8f * scale else 14f * scale
+        panelRect.set(
+            bounds.left + marginX,
+            bounds.top + marginY,
+            bounds.right - marginX,
+            bounds.bottom - marginY
+        )
+        val chamfer = if (compact) 14f * scale else 22f * scale
+        GlassCanvas.drawChamferedPanel(canvas, panelRect, dark, chamfer, stroke)
+
+        val textWidth = panelRect.width() - 28f * scale
         if (compact) {
-            drawDot(canvas, centerX, centerY - 63 * scale, scale, dark)
-            drawLine(canvas, speed, centerX, centerY - 34 * scale, 40 * scale, textWidth, main, true)
-            drawLine(canvas, timer, centerX - width * .23f, centerY + 5 * scale, 20 * scale, width * .44f, main, true)
-            drawLine(canvas, distance, centerX + width * .23f, centerY + 5 * scale, 20 * scale, width * .44f, main, true)
-            drawLine(canvas, startLabel, centerX, centerY + 34 * scale, 16 * scale, textWidth, secondary, false)
-            drawLine(canvas, endLabel, centerX, centerY + 55 * scale, 16 * scale, textWidth, secondary, false)
+            drawDot(canvas, centerX, centerY - 60 * scale, scale, dark)
+            drawLine(canvas, speed, centerX, centerY - 30 * scale, 40 * scale, textWidth, main, true)
+            drawLine(canvas, timer, centerX - panelRect.width() * .24f, centerY + 8 * scale, 20 * scale, panelRect.width() * .43f, main, true)
+            drawLine(canvas, distance, centerX + panelRect.width() * .24f, centerY + 8 * scale, 20 * scale, panelRect.width() * .43f, main, true)
+            drawLine(canvas, startLabel, centerX, centerY + 35 * scale, 15 * scale, textWidth, secondary, false)
+            drawLine(canvas, endLabel, centerX, centerY + 55 * scale, 15 * scale, textWidth, secondary, false)
         } else {
-            drawLine(canvas, driver, centerX, centerY - 102 * scale, 18 * scale, textWidth, secondary, false)
-            drawLine(canvas, speed, centerX, centerY - 51 * scale, 60 * scale, textWidth, main, true)
-            drawDot(canvas, centerX, centerY - 10 * scale, scale, dark)
-            drawLine(canvas, timer, centerX - width * .23f, centerY + 22 * scale, 25 * scale, width * .44f, main, true)
-            drawLine(canvas, distance, centerX + width * .23f, centerY + 22 * scale, 25 * scale, width * .44f, main, true)
-            drawLine(canvas, average, centerX, centerY + 57 * scale, 21 * scale, textWidth, secondary, false)
-            val timingWidth = if (endLabel.isEmpty()) textWidth else width * .44f
-            val startX = if (endLabel.isEmpty()) centerX else centerX - width * .23f
-            drawLine(canvas, startLabel, startX, centerY + 94 * scale, 18 * scale, timingWidth, secondary, false)
-            drawLine(canvas, endLabel, centerX + width * .23f, centerY + 94 * scale, 18 * scale, timingWidth, secondary, false)
+            drawLine(canvas, driver, centerX, centerY - 96 * scale, 18 * scale, textWidth, secondary, false)
+            drawLine(canvas, speed, centerX, centerY - 46 * scale, 60 * scale, textWidth, main, true)
+            drawDot(canvas, centerX, centerY - 4 * scale, scale, dark)
+            drawLine(canvas, timer, centerX - panelRect.width() * .24f, centerY + 28 * scale, 26 * scale, panelRect.width() * .43f, main, true)
+            drawLine(canvas, distance, centerX + panelRect.width() * .24f, centerY + 28 * scale, 26 * scale, panelRect.width() * .43f, main, true)
+            drawLine(canvas, average, centerX, centerY + 64 * scale, 21 * scale, textWidth, secondary, false)
+            val timingWidth = if (endLabel.isEmpty()) textWidth else panelRect.width() * .43f
+            val startX = if (endLabel.isEmpty()) centerX else centerX - panelRect.width() * .24f
+            drawLine(canvas, startLabel, startX, centerY + 98 * scale, 18 * scale, timingWidth, secondary, false)
+            drawLine(canvas, endLabel, centerX + panelRect.width() * .24f, centerY + 98 * scale, 18 * scale, timingWidth, secondary, false)
         }
         canvas.restore()
     }
 
     private fun drawDot(canvas: Canvas, x: Float, y: Float, scale: Float, dark: Boolean) {
+        val palette = GvTheme.current
         shape.color = if (recording) {
-            if (dark) 0xFF7DC99F.toInt() else 0xFF2E7D5B.toInt()
+            if (dark) palette.darkAccent else palette.lightAccent
         } else if (dark) 0xFF82948A.toInt() else 0xFF72877B.toInt()
         canvas.drawCircle(x, y, 4.5f * scale, shape)
     }
 
     private fun drawLine(canvas: Canvas, value: String, x: Float, y: Float, size: Float,
                          maxWidth: Float, color: Int, bold: Boolean) {
+        if (value.isBlank()) return
         text.typeface = if (bold) strong else regular
         text.textSize = size
         text.color = color

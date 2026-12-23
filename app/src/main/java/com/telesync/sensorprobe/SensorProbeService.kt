@@ -34,8 +34,9 @@ class SensorProbeService : CarAppService() {
         }
 
         override fun onCreateScreen(intent: Intent): Screen {
-            if (intent.action == TripNotification.STOP) TripEngine.togglePause()
-            return SensorProbeScreen(carContext).also { screen = it }
+            val fromNotification = intent.action == TripNotification.STOP
+            if (fromNotification) TripEngine.togglePause()
+            return SensorProbeScreen(carContext, allowDriverPrompt = !fromNotification).also { screen = it }
         }
 
         override fun onNewIntent(intent: Intent) {
@@ -49,10 +50,11 @@ class SensorProbeService : CarAppService() {
     }
 }
 
-class SensorProbeScreen(context: CarContext) : Screen(context) {
+class SensorProbeScreen(context: CarContext, private val allowDriverPrompt: Boolean = true) : Screen(context) {
     private val hud = CarHud(context)
     private val appManager = context.getCarService(AppManager::class.java)
     private var lastControlState: Triple<TripEngine.State, Boolean, Boolean>? = null
+    private var driverPromptShown = false
     private val update = object : Runnable {
         override fun run() {
             refreshHud()
@@ -65,6 +67,11 @@ class SensorProbeScreen(context: CarContext) : Screen(context) {
             override fun onStart(owner: LifecycleOwner) {
                 appManager.setSurfaceCallback(hud)
                 Disk.main.post(update)
+                if (allowDriverPrompt && !driverPromptShown &&
+                    DriverPrompt.shouldPrompt(VehicleConnection.connected, TripEngine.active)) {
+                    driverPromptShown = true
+                    screenManager.push(CarDriversScreen(carContext, pickOnConnect = true))
+                }
             }
 
             override fun onStop(owner: LifecycleOwner) {
@@ -105,16 +112,44 @@ class SensorProbeScreen(context: CarContext) : Screen(context) {
     }
 }
 
-private class CarDriversScreen(context: CarContext) : Screen(context) {
+private class CarDriversScreen(context: CarContext, private val pickOnConnect: Boolean = false) : Screen(context) {
+    private val driverChanged: () -> Unit = { invalidate() }
+
+    init {
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) {
+                DriverRepository.listeners.add(driverChanged)
+            }
+
+            override fun onStop(owner: LifecycleOwner) {
+                DriverRepository.listeners.remove(driverChanged)
+            }
+        })
+    }
+
     override fun onGetTemplate(): Template {
+        val profiles = DriverRepository.profiles
+        if (profiles.isEmpty()) {
+            return ListTemplate.Builder()
+                .setTitle(if (pickOnConnect) "Choose driver" else "Drivers")
+                .setHeaderAction(Action.BACK)
+                .setLoading(true)
+                .build()
+        }
         val limit = carContext.getCarService(androidx.car.app.constraints.ConstraintManager::class.java)
             .getContentLimit(androidx.car.app.constraints.ConstraintManager.CONTENT_LIMIT_TYPE_LIST)
         val items = ItemList.Builder()
-        DriverRepository.profiles.sortedByDescending { it.isActive }.take(limit).forEach { driver ->
+        profiles.sortedByDescending { it.isActive }.take(limit).forEach { driver ->
             items.addItem(Row.Builder().setTitle(driver.name).addText(if (driver.isActive) "Active" else "Switch driver")
-                .setOnClickListener { DriverRepository.select(driver.id); finish() }.build())
+                .setOnClickListener {
+                    DriverRepository.select(driver.id)
+                    DriverPrompt.markPicked()
+                    finish()
+                }.build())
         }
-        return ListTemplate.Builder().setTitle("Drivers").setHeaderAction(Action.BACK)
+        return ListTemplate.Builder()
+            .setTitle(if (pickOnConnect) "Choose driver" else "Drivers")
+            .setHeaderAction(Action.BACK)
             .setSingleList(items.build()).build()
     }
 }

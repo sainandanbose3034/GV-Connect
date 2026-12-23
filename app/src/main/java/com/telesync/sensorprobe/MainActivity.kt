@@ -47,6 +47,8 @@ class MainActivity : AppCompatActivity() {
         if (page == Page.SETTINGS) showPage()
     }
     private lateinit var content: FrameLayout
+    private lateinit var tabs: TabLayout
+    private var driverDialog: androidx.appcompat.app.AlertDialog? = null
     private var page = Page.LIVE
     private var historyFilter: String? = null
     private var reportFilter: String? = null
@@ -68,6 +70,7 @@ class MainActivity : AppCompatActivity() {
             Page.HISTORY, Page.REPORTS, Page.DRIVERS -> showPage()
             Page.SETTINGS -> Unit
         }
+        maybePromptDriver()
     }
     private val historyChanged: () -> Unit = { loadHistory() }
     private val ticker = object : Runnable {
@@ -96,7 +99,7 @@ class MainActivity : AppCompatActivity() {
         reportRange = savedInstanceState?.getInt("range", 3) ?: 3
         reportByTrip = savedInstanceState?.getBoolean("byTrip") ?: false
         content = FrameLayout(this)
-        val tabs = TabLayout(this).apply {
+        tabs = TabLayout(this).apply {
             tabMode = TabLayout.MODE_SCROLLABLE
             Page.entries.forEach { addTab(newTab().setText(it.label)) }
             getTabAt(page.ordinal)?.select()
@@ -142,8 +145,14 @@ class MainActivity : AppCompatActivity() {
         setContentView(root)
         ViewCompat.requestApplyInsets(root)
         showPage()
-        VehicleConnection.state.observe(this) {
+        VehicleConnection.state.observe(this) { state ->
             if (page == Page.LIVE) showPage()
+            if (state == CarConnectionState.DISCONNECTED) {
+                driverDialog?.dismiss()
+                driverDialog = null
+            } else {
+                maybePromptDriver()
+            }
         }
     }
 
@@ -168,6 +177,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         resumed = false
+        driverDialog?.dismiss()
+        driverDialog = null
         Disk.main.removeCallbacks(ticker)
         DriverRepository.listeners.remove(driverChanged)
         TripStore.listeners.remove(historyChanged)
@@ -286,21 +297,36 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isDarkMode() =
+        resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+
     private fun livePage(): LinearLayout = column().apply {
+        val dark = isDarkMode()
+        val glassText = themeColor(com.google.android.material.R.attr.colorOnPrimaryContainer)
         val driverChip = Chip(this@MainActivity).apply {
             chipIcon = androidx.appcompat.content.res.AppCompatResources.getDrawable(context, R.drawable.ic_driver)
-            chipIconTint = ColorStateList.valueOf(themeColor(com.google.android.material.R.attr.colorOnSecondaryContainer))
-            chipBackgroundColor = ColorStateList.valueOf(themeColor(com.google.android.material.R.attr.colorSecondaryContainer))
-            setTextColor(themeColor(com.google.android.material.R.attr.colorOnSecondaryContainer))
+            chipIconTint = ColorStateList.valueOf(glassText)
+            chipBackgroundColor = ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
+            chipStrokeWidth = 0f
+            elevation = 0f
+            stateListAnimator = null
+            setEnsureMinTouchTargetSize(false)
+            setTextColor(glassText)
             setOnClickListener { pickDriver() }
         }
         val status = Chip(this@MainActivity).apply {
             isClickable = false
             isFocusable = false
+            chipBackgroundColor = ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
+            chipStrokeWidth = 0f
+            elevation = 0f
+            stateListAnimator = null
+            setEnsureMinTouchTargetSize(false)
+            setTextColor(glassText)
         }
-        val motion = label("", 14f)
-        val source = label("", 14f)
-        val speed = Metric(numericLabel(if (shortWindow) 50f else 64f), 1, "")
+        val motion = label("", 14f).apply { setTextColor(glassText) }
+        val source = label("", 14f).apply { setTextColor(glassText) }
+        val speed = Metric(numericLabel(if (shortWindow) 50f else 64f).apply { setTextColor(glassText) }, 1, "")
         val distance = Metric(numericLabel(25f), 3, " km")
         val average = Metric(numericLabel(25f), 1, " km/h")
         val maximum = Metric(numericLabel(25f), 1, " km/h")
@@ -320,23 +346,35 @@ class MainActivity : AppCompatActivity() {
             TripEngine.startTrip(this@MainActivity, resumePrevious = true)
             updateLive()
         }
-        val primary = column(if (shortWindow) 14 else 18).apply {
-            addView(driverChip)
-            addView(status)
+        val heroColor = if (GvSettings.matchPhone(this@MainActivity)) {
+            themeColor(com.google.android.material.R.attr.colorPrimaryContainer)
+        } else {
+            if (dark) GvTheme.current.heroDarkTint else GvTheme.current.heroLightTint
+        }
+        val surfaceColor = themeColor(com.google.android.material.R.attr.colorSurfaceContainer)
+        val chamfer = dp(20).toFloat()
+        val stroke = dp(1).coerceAtLeast(1).toFloat() * 1.25f
+        val primary = column(if (shortWindow) 16 else 20).apply {
+            background = GlassChamferDrawable(dark, chamfer, stroke, heroColor)
+            addView(driverChip, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(4) })
+            addView(status, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(6) })
             addView(speed.view)
             addView(source)
             addView(motion)
-            addView(toggle, LinearLayout.LayoutParams(-1, -2))
+            addView(toggle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
             addView(resumePrevious, LinearLayout.LayoutParams(-1, -2))
         }
-        val tripMetrics = column(if (shortWindow) 10 else 14).apply {
+        val tripMetrics = column(if (shortWindow) 12 else 16).apply {
+            background = GlassChamferDrawable(dark, chamfer, stroke, surfaceColor)
             addView(metricRow("Distance", distance.view, "Smoothness", smoothness.view))
             addView(metricRow("Average speed", average.view, "Peak speed", maximum.view))
         }
         val hero = card(primary).apply {
-            setCardBackgroundColor(themeColor(com.google.android.material.R.attr.colorPrimaryContainer))
+            setCardBackgroundColor(android.graphics.Color.TRANSPARENT)
         }
-        val metrics = card(tripMetrics)
+        val metrics = card(tripMetrics).apply {
+            setCardBackgroundColor(android.graphics.Color.TRANSPARENT)
+        }
         if (wide) addView(LinearLayout(this@MainActivity).apply {
             isBaselineAligned = false
             addView(hero, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(12) })
@@ -390,10 +428,12 @@ class MainActivity : AppCompatActivity() {
         ui.resumePrevious.visibility = if (!TripEngine.active && TripEngine.previousTrip != null) View.VISIBLE else View.GONE
         if (ui.toggle.text != target || ui.toggle.tag == null) {
             ui.toggle.tag = recording
-            ui.status.chipBackgroundColor = ColorStateList.valueOf(
-                if (recording) 0xFF2E7D5B.toInt() else themeColor(com.google.android.material.R.attr.colorSecondaryContainer))
-            ui.status.setTextColor(if (recording) android.graphics.Color.WHITE else
-                themeColor(com.google.android.material.R.attr.colorOnSecondaryContainer))
+            val dark = isDarkMode()
+            ui.status.chipBackgroundColor = ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
+            ui.status.setTextColor(
+                if (recording) (if (dark) GvTheme.current.darkAccent else GvTheme.current.lightAccent)
+                else themeColor(com.google.android.material.R.attr.colorOnPrimaryContainer)
+            )
             setText(ui.toggle, target)
             ui.toggle.backgroundTintList = ColorStateList.valueOf(
                 if (recording) 0xFFC65D4E.toInt() else themeColor(com.google.android.material.R.attr.colorPrimary))
@@ -410,12 +450,37 @@ class MainActivity : AppCompatActivity() {
         ui.resumePrevious.isEnabled = TripEngine.canStart
     }
 
+    private fun maybePromptDriver() {
+        if (!resumed || driverDialog != null) return
+        val connected = VehicleConnection.state.value != CarConnectionState.DISCONNECTED
+        if (!DriverPrompt.shouldPrompt(connected, TripEngine.active)) return
+        val drivers = DriverRepository.profiles
+        if (drivers.isEmpty()) return
+        val names = drivers.map { it.name }.toTypedArray()
+        driverDialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Choose driver")
+            .setSingleChoiceItems(names, drivers.indexOfFirst { it.isActive }) { dialog, index ->
+                DriverRepository.select(drivers[index].id)
+                DriverPrompt.markPicked()
+                dialog.dismiss()
+                if (page != Page.LIVE) {
+                    tabs.getTabAt(Page.LIVE.ordinal)?.select()
+                } else {
+                    updateLive()
+                }
+            }
+            .setOnCancelListener { DriverPrompt.markPicked() }
+            .setOnDismissListener { driverDialog = null }
+            .show()
+    }
+
     private fun pickDriver() {
         val drivers = DriverRepository.profiles
         val names = drivers.map { it.name }.toTypedArray()
         MaterialAlertDialogBuilder(this).setTitle("Active driver")
             .setSingleChoiceItems(names, drivers.indexOfFirst { it.isActive }) { dialog, index ->
                 DriverRepository.select(drivers[index].id)
+                DriverPrompt.markPicked()
                 if (TripEngine.state == TripEngine.State.RECORDING) notice("Driver changed for the next trip")
                 dialog.dismiss()
             }.show()
@@ -662,7 +727,14 @@ class MainActivity : AppCompatActivity() {
             isEnabled = Build.VERSION.SDK_INT >= 31
             setOnCheckedChangeListener { _, enabled -> GvSettings.set(context, "dynamic", enabled); recreate() }
         })
-        addView(label("Sage colors are used when phone colors are off. Light and dark follow the system."))
+        addView(label("HUD & card theme"))
+        val themeNames = GvTheme.presets.map { it.name }
+        val currentTheme = themeNames.indexOf(GvSettings.accentTheme(this@MainActivity)).coerceAtLeast(0)
+        addView(selector(themeNames, currentTheme) { index ->
+            GvSettings.setAccentTheme(this@MainActivity, themeNames[index])
+            showPage()
+        })
+        addView(label("Applies to the car HUD, Live Trip glass panel, and widget (when phone colors are off). Light and dark follow the system."))
         addView(label("Sensors & alerts", 22f))
         addView(button(if (granted(carSpeed)) "Car speed permission granted" else "Grant car speed permission") {
             permissions.launch(arrayOf(carSpeed))
@@ -670,7 +742,34 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= 33) addView(button("Enable trip notifications") {
             permissions.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
         }.apply { isEnabled = !granted(Manifest.permission.POST_NOTIFICATIONS) })
-        addView(label("Brake-based auto start and stop requires a parking brake feed from Android Auto."))
+        addView(MaterialSwitch(this@MainActivity).apply {
+            text = "Ask for driver on Android Auto connect"
+            isChecked = GvSettings.promptDriver(context)
+            setOnCheckedChangeListener { _, enabled -> GvSettings.setPromptDriver(context, enabled) }
+        })
+        addView(label("Opens the driver picker once per connection and returns to the home screen after selection."))
+        addView(MaterialSwitch(this@MainActivity).apply {
+            text = "Auto-start trip above 15 km/h"
+            isChecked = GvSettings.autoStart(context)
+            setOnCheckedChangeListener { _, enabled -> GvSettings.setAutoStart(context, enabled) }
+        })
+        addView(label("Starts recording automatically when vehicle speed rises above 15 km/h while Android Auto is connected."))
+        addView(label("Auto-pause delay", 22f))
+        val autoPauseValues = GvSettings.autoPauseOptions
+        val autoPauseLabels = autoPauseValues.map { seconds ->
+            when (seconds) {
+                0 -> "Off (manual only)"
+                60 -> "1 minute"
+                120 -> "2 minutes (default)"
+                else -> "$seconds seconds"
+            }
+        }
+        val currentAutoPause = autoPauseValues.indexOf(GvSettings.autoPauseSeconds(this@MainActivity)).coerceAtLeast(0)
+        addView(selector(autoPauseLabels, currentAutoPause) { index ->
+            GvSettings.setAutoPauseSeconds(this@MainActivity, autoPauseValues[index])
+            showPage()
+        })
+        addView(label("Pauses a trip after continuous near-zero vehicle speed (≤ 1 km/h) and resumes on motion. Long traffic stops can also trigger auto-pause. AndroidX Car App 1.4.0 does not expose a projected parking brake or gear feed."))
         addView(button("Clear all saved trips") {
             MaterialAlertDialogBuilder(this@MainActivity).setTitle("Clear all saved trips?")
                 .setMessage("Trips from every driver will be deleted.").setNegativeButton("Cancel", null)

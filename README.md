@@ -25,7 +25,8 @@ GV-Connect is my private, subscription-free trip logger for a **Maruti Suzuki Gr
 
 | Build | Purpose |
 | --- | --- |
-| [GV-Connect 1.1.3](https://github.com/sainandanbose3034/GV-Connect/releases/tag/v1.1.3) | Current Android 17 debug build with notification crash fix, checkpoint recovery, pause/resume, and capped 5 s speed integration. |
+| [GV-Connect 1.1.4](https://github.com/sainandanbose3034/GV-Connect/releases/tag/v1.1.4) | Current Android 17 debug build with 45° chamfered glass UI, theme presets, resizable glass widget, connect-time driver picker, auto-start (> 15 km/h), and configurable auto-pause delay. |
+| [GV-Connect 1.1.3](https://github.com/sainandanbose3034/GV-Connect/releases/tag/v1.1.3) | Earlier debug build with notification crash fix, checkpoint recovery, pause/resume, and capped 5 s speed integration. |
 | [GV-Connect 1.1.2](https://github.com/sainandanbose3034/GV-Connect/releases/tag/v1.1.2) | Archived debug build superseded by 1.1.3 (affected by the Start Trip notification crash). |
 | [GV-Connect 1.1.0](https://github.com/sainandanbose3034/GV-Connect/releases/tag/v1.1.0) | Earlier debug build with the car connection gate and compact HUD. |
 | [Grand Vitara Trip Logger 1.0](https://github.com/sainandanbose3034/GV-Connect/releases/tag/trip-logger-v1.0) | Original signed recorder with live trip metrics and saved trips. |

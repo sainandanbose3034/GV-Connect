@@ -1,0 +1,19 @@
+<resources>
+    <style name="Theme.GvConnect" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#527261</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#D4E8DC</item>
+        <item name="colorOnPrimaryContainer">#10281C</item>
+        <item name="colorSecondary">#4F6358</item>
+        <item name="colorSecondaryContainer">#D2E8DB</item>
+        <item name="colorOnSecondaryContainer">#172F23</item>
+        <item name="colorSurface">#F6FAF7</item>
+        <item name="colorOnSurface">#17251D</item>
+        <item name="colorSurfaceVariant">#EBF2EE</item>
+        <item name="colorSurfaceContainer">#EBF2EE</item>
+        <item name="android:windowBackground">?attr/colorSurface</item>
+    </style>
+    <style name="ThemeOverlay.GvConnect.FilterChip" parent="">
+        <item name="chipStyle">@style/Widget.Material3.Chip.Filter</item>
+    </style>
+</resources>

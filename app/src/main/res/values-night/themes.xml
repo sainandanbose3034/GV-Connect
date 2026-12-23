@@ -1,0 +1,16 @@
+<resources>
+    <style name="Theme.GvConnect" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#B7CEBE</item>
+        <item name="colorOnPrimary">#193629</item>
+        <item name="colorPrimaryContainer">#2C4D3C</item>
+        <item name="colorOnPrimaryContainer">#D4E8DC</item>
+        <item name="colorSecondary">#B5CEC0</item>
+        <item name="colorSecondaryContainer">#30473B</item>
+        <item name="colorOnSecondaryContainer">#D2E8DB</item>
+        <item name="colorSurface">#101512</item>
+        <item name="colorOnSurface">#E0EAE3</item>
+        <item name="colorSurfaceVariant">#1C231F</item>
+        <item name="colorSurfaceContainer">#1C231F</item>
+        <item name="android:windowBackground">?attr/colorSurface</item>
+    </style>
+</resources>

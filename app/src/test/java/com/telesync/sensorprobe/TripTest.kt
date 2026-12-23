@@ -1,0 +1,101 @@
+package com.telesync.sensorprobe
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class TripTest {
+    private val driver = Driver("a", "Alex", "Sage", 1, true)
+
+    @Test fun integratesSpeedAndStopsUsingElapsedIntervals() {
+        val meter = TripMeter(0, 100, driver)
+        meter.sample(0, 10.0)
+        meter.sample(2500, 0.0)
+        meter.sample(3500, 0.0)
+        val trip = meter.snapshot(4000, 4100, true)
+        assertEquals(0.025, trip.distanceKm, 1e-9)
+        assertEquals(2500L, trip.movingTimeMs)
+        assertEquals(1500L, trip.idleTimeMs)
+        assertEquals(1, trip.stopsCount)
+        assertEquals(36.0, trip.movingAvgSpeedKmh, 1e-9)
+        assertEquals(36.0, trip.maxSpeedKmh, 1e-9)
+    }
+
+    @Test fun rejectsGapsOverFiveSecondsAndBreaksOnMissingSamples() {
+        val meter = TripMeter(0, 100, driver)
+        meter.sample(0, 10.0)
+        meter.sample(5000, 10.0)
+        meter.sample(10001, 20.0)
+        meter.sample(10500, null)
+        meter.sample(11000, 20.0)
+        val trip = meter.snapshot(17000, 17100, true)
+        assertEquals(0.05, trip.distanceKm, 1e-9)
+        assertEquals(5000L, trip.movingTimeMs)
+        assertEquals(4, trip.sampleCount)
+    }
+
+    @Test fun countsHarshEventsWithCooldownAndBoundsScore() {
+        val meter = TripMeter(0, 100, driver)
+        meter.sample(0, 10.0)
+        meter.sample(1000, 5.0)
+        meter.sample(2000, 0.0)
+        meter.sample(3000, 5.0)
+        meter.inertial(3000, 1.0, true)
+        meter.inertial(3500, 1.0, true)
+        meter.inertial(3500, 16.0, false)
+        val trip = meter.snapshot(4000, 4100)
+        assertEquals(1, trip.harshBrakeCount)
+        assertEquals(1, trip.rapidAccelCount)
+        assertEquals(1, trip.sharpCornerCount)
+        assertEquals(1, trip.bumpCount)
+        assertEquals(79, trip.smoothnessScore)
+        assertEquals(0, smoothness(500, 500, 500, 500))
+        assertNull(TripMeter(0, 0, driver).snapshot(1000, 1000).smoothnessScore)
+    }
+
+    @Test fun vehicleTripRoundTripsThroughJsonFile() {
+        val meter = TripMeter(0, 100, driver)
+        meter.sample(0, 10.0)
+        meter.sample(1000, 0.0)
+        val trip = meter.snapshot(1200, 1300, true)
+        val file = java.nio.file.Files.createTempFile("gv-trip-", ".json").toFile()
+        try {
+            file.writeText(TripJson.encode(trip).toString())
+            assertEquals(trip, TripJson.decode(JSONObject(file.readText()), 0))
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun legacyTripsAndDriverFiltersRetainHistory() {
+        val old = TripJson.decode(JSONObject("""{"startTimestamp":100,"endTimestamp":4100,
+            "durationMs":4000,"distanceKm":0.1,"avgSpeedKmh":90,"maxSpeedKmh":100,"sampleCount":5}"""), 0)
+        val a = TripMeter(0, 200, driver).snapshot(1000, 1200)
+        val b = a.copy(id = "b-trip", driverId = "b", driverName = "Blair", startTimeMs = 300)
+        val trips = listOf(b, a, old)
+        assertEquals("default", old.driverId)
+        assertEquals(100L, old.startTimeMs)
+        assertEquals(0.1, old.distanceKm, 1e-9)
+        assertEquals(listOf(a), filterTrips(trips, "a", null))
+        assertEquals(listOf(b), filterTrips(trips, "b", 250))
+        assertEquals(listOf(old), filterTrips(trips, "default", null))
+        assertEquals(listOf(b, a), filterTrips(trips, null, 200))
+    }
+    @Test fun liveTripRequiresBothProjectionAndOurSession() {
+        val disconnected = CarConnectionState.DISCONNECTED
+        assertEquals(disconnected, CarConnectionState.resolve(projected = false, activeSession = false))
+        assertEquals(disconnected, CarConnectionState.resolve(projected = true, activeSession = false))
+        assertEquals(disconnected, CarConnectionState.resolve(projected = false, activeSession = true))
+        assertEquals(CarConnectionState.CONNECTED, CarConnectionState.resolve(projected = true, activeSession = true))
+    }
+
+    @Test fun migrationDropsOldCoordinatesAndPreservesTripMetrics() {
+        val old = JSONObject("""{"distanceKm":6.2,"breadcrumbs":[[12,77]],"lastParkedLat":12,"lastParkedLng":77}""")
+        val rows = org.json.JSONArray().put(old)
+        assertTrue(TripJson.removeLegacyCoordinates(rows))
+        assertEquals(setOf("distanceKm"), old.keys().asSequence().toSet())
+        assertEquals(6.2, TripJson.decode(old, 0).distanceKm, 1e-9)
+        assertFalse(TripJson.removeLegacyCoordinates(rows))
+    }
+
+}

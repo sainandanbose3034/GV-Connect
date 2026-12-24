@@ -94,9 +94,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private lateinit var updates: UpdateUi
+
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        updates = UpdateUi(this)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT < 35) {
             window.statusBarColor = android.graphics.Color.TRANSPARENT
@@ -921,6 +924,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun settingsPage() = column().apply {
+        addView(label("App updates", 22f))
+        addView(button("Open Google Play") { updates.openPlay() })
+        addView(button("Check GitHub for an APK update") { updates.check() })
+        addView(button("Update diagnostics") { updates.showSource() })
         addView(label("Appearance", 22f))
         addView(themedSwitch("Match phone colors", GvSettings.matchPhone(this@MainActivity)) { enabled ->
             GvSettings.set(this@MainActivity, "dynamic", enabled); recreate()

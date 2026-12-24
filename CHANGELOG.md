@@ -4,6 +4,13 @@ This document tracks the full evolution of **GV-Connect** (`com.telesync.sensorp
 
 ---
 
+## 1.1.6
+
+- **Settings → App updates** adds a GitHub APK update check, a Google Play shortcut, and install source diagnostics.
+- The GitHub flow downloads a single APK to private cache, checks the asset size and SHA-256 digest when available, and verifies the package name, signing certificate, and version code before opening Android's system installer for confirmation.
+- Diagnostics show Android's installing and initiating package names and the installer result when available. A GitHub APK update can change the recorded install source. Use Google Play for Play-delivered updates.
+- Version code **8**. The debug APK was built and checked against the installed 1.1.5 APK for matching package name and signing certificate. The existing 23 unit tests passed with the updater code. The GitHub Releases request returned HTTP 404 during verification, so the live download and install flow remains unverified.
+
 ## Journey at a glance
 
 | Version | Milestone |
@@ -15,13 +22,14 @@ This document tracks the full evolution of **GV-Connect** (`com.telesync.sensorp
 | `1.1.3` | **Trip reliability** — Fixed notification intent crash, added 5 s atomic checkpoint recovery, Resume Previous Trip, Pause/Resume controls, capped 5 s integration, 120 s inferred auto-pause, and corner/cutout insets. |
 | `1.1.4` | **Glass UI & controls** — 45°-chamfered glass HUD/cards, 5 theme presets, resizable 50%-opacity home-screen widget, configurable auto-pause delay, auto-start (> 15 km/h), and connect-time driver prompt. |
 | `1.1.5` (released `7f98a7a`) | **Safety scoring, Fleet & full theming** — Car-sensor 3-axis IMU safety scoring (`HB`, `HA`, `HT`, `ABT`, `BAT`, `OSL`, `FAB`, `PD`, Peak/Leisure hours), AES-256-GCM encrypted Fleet sync (TLS MQTT + LAN UDP), bottom slider tab bar, and consistent full phone-app theming. |
-| `1.1.5` (local working tree, pushed to phone) | **Material 3 polish** — Simplified Fleet screen to just **Fleet Code** + **Join/Leave** with automatic requests only while viewing; changed bottom slider to a solid overflowing Material 3 pill with magnified active text. |
+| `1.1.5` (post-release commit `465e935`) | **Material 3 polish** — Simplified Fleet screen to just **Fleet Code** + **Join/Leave** with automatic requests only while viewing; changed bottom slider to a solid overflowing Material 3 pill with magnified active text. |
+| `1.1.6` | **App updates** — GitHub APK verification, system installer handoff, and install source diagnostics. |
 
 ---
 
-## Current local status (`1.1.5` working tree — NOT pushed to GitHub)
+## 1.1.5 post-release changes (commit `465e935`)
 
-Changes in `GlassPill.kt` and `MainActivity.kt` built into the local APK (`SHA-256 cdda8b5e10d99fe69d22b05fb8ee4d5d8d0fca06dcad53fc9079e9275303e5c6`, `23/23` unit tests passing):
+Changes in `GlassPill.kt` and `MainActivity.kt`:
 
 - **Simplified Material 3 Fleet screen (`MainActivity.kt`):**
   - Replaced the cluttered multi-field setup card (device name, broker, toggle switch, Generate/Save/Request/Publish buttons, long description) with a single clean Material 3 card containing **only** an outlined **Fleet Code** field (`TextInputLayout`) and a **Join / Leave** button.
@@ -31,7 +39,6 @@ Changes in `GlassPill.kt` and `MainActivity.kt` built into the local APK (`SHA-2
 - **Material 3 solid pill bottom slider (`GlassPill.kt`, `MainActivity.kt`):**
   - Replaced the translucent glass slider bar and pebble with a solid Material 3 pill track (`surfaceContainer`) and solid overflowing active pill (`primary`, subtle drop shadow, no gradients or glass transparency).
   - Kept the active tab label magnified (`+16%`, medium weight, `onPrimary`) inside the moving pill while inactive labels stay muted (`onSurfaceMuted`).
-- **Not included / not pushed:** No OTA update installer code was added or pushed.
 
 ---
 
@@ -126,5 +133,4 @@ Changes in `GlassPill.kt` and `MainActivity.kt` built into the local APK (`SHA-2
 
 - **Quiet Android Auto rail card:** Experiment with `CATEGORY_NAVIGATION` + `setOngoing(true)` + `CarAppExtender` (`IMPORTANCE_DEFAULT` quiet rail, `IMPORTANCE_HIGH` on start/pause/resume).
 - **Trip route map:** OpenStreetMap (`osmdroid`) + local `routes/<tripId>.json` behind an opt-in toggle (GPS source TBD).
-- **OTA update checker:** Standard GitHub Releases metadata check + SHA-256 verification (not built, not pushed).
 - **OBD-II + ESP32 logger:** Separate read-only hardware phase for fuel level and odometer/mileage.

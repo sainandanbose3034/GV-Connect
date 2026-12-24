@@ -66,10 +66,10 @@ class MainActivity : AppCompatActivity() {
     private var historyList: TripAdapter? = null
     private var historyStatus: TextView? = null
     private var historyChips: ChipGroup? = null
-    private var fleetStatus: TextView? = null
     private var fleetLiveBox: LinearLayout? = null
     private var fleetHistoryBox: LinearLayout? = null
     private var resumed = false
+    private var lastFleetRequestMs = 0L
     private val wide get() = resources.configuration.screenWidthDp >= 600 &&
         resources.configuration.fontScale <= 1.3f
     private val shortWindow get() = resources.configuration.screenHeightDp < 460
@@ -86,7 +86,10 @@ class MainActivity : AppCompatActivity() {
     private val ticker = object : Runnable {
         override fun run() {
             updateLive()
-            if (page == Page.FLEET) updateFleetViews()
+            if (page == Page.FLEET) {
+                maybeRequestFleet()
+                updateFleetViews()
+            }
             Disk.main.postDelayed(this, 1000)
         }
     }
@@ -123,10 +126,9 @@ class MainActivity : AppCompatActivity() {
             initialIndex = page.ordinal,
             dark = dark,
             trackBaseColor = appPalette.surfaceContainer,
-            textColor = appPalette.onSurface,
-            mutedTextColor = appPalette.onSurfaceMuted,
-            accentColor = appPalette.accent,
-            rimColor = appPalette.rim
+            pillColor = appPalette.primary,
+            activeTextColor = appPalette.onPrimary,
+            mutedTextColor = appPalette.onSurfaceMuted
         ) { index ->
             val forward = index > page.ordinal
             page = Page.entries[index]
@@ -232,14 +234,16 @@ class MainActivity : AppCompatActivity() {
         historyList = null
         historyStatus = null
         historyChips = null
-        fleetStatus = null
         fleetLiveBox = null
         fleetHistoryBox = null
         val view = when (page) {
             Page.LIVE -> scroll(if (VehicleConnection.connected) livePage() else disconnectedPage())
             Page.HISTORY -> historyPage()
             Page.REPORTS -> scroll(reportPage())
-            Page.FLEET -> scroll(fleetPage())
+            Page.FLEET -> {
+                maybeRequestFleet(force = true)
+                scroll(fleetPage())
+            }
             Page.DRIVERS -> scroll(driversPage())
             Page.SETTINGS -> scroll(settingsPage())
         }
@@ -511,107 +515,68 @@ class MainActivity : AppCompatActivity() {
             }.show()
     }
 
-    private fun fleetPage() = column().apply {
-        val dark = isDarkMode()
-        val chamfer = dp(18).toFloat()
-        val stroke = dp(1).coerceAtLeast(1).toFloat() * 1.2f
-        val heroColor = appPalette.heroSurface
+    private fun maybeRequestFleet(force: Boolean = false) {
+        if (!resumed || page != Page.FLEET || !FleetSettings.enabled(this)) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && now - lastFleetRequestMs < 5_000L) return
+        lastFleetRequestMs = now
+        FleetManager.requestUpdate(this)
+    }
 
-        val status = label(FleetManager.statusText, 15f).also { fleetStatus = it }
+    private fun fleetPage() = column(16).apply {
+        val joined = FleetSettings.enabled(this@MainActivity)
+        val strokeColors = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
+            intArrayOf(appPalette.primary, appPalette.onSurfaceMuted)
+        )
         val codeInput = com.google.android.material.textfield.TextInputEditText(this@MainActivity).apply {
-            hint = "Fleet code (e.g. GV482K)"
             setTextColor(appPalette.onSurface)
-            setHintTextColor(appPalette.onSurfaceMuted)
-            backgroundTintList = ColorStateList.valueOf(appPalette.accent)
             setSingleLine()
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             filters = arrayOf(android.text.InputFilter.LengthFilter(12))
             setText(FleetSettings.code(context))
+            isEnabled = !joined
         }
-        val nameInput = com.google.android.material.textfield.TextInputEditText(this@MainActivity).apply {
-            hint = "This phone name"
-            setTextColor(appPalette.onSurface)
-            setHintTextColor(appPalette.onSurfaceMuted)
-            backgroundTintList = ColorStateList.valueOf(appPalette.accent)
-            setSingleLine()
-            filters = arrayOf(android.text.InputFilter.LengthFilter(32))
-            setText(FleetSettings.deviceName(context))
+        val codeField = com.google.android.material.textfield.TextInputLayout(this@MainActivity).apply {
+            hint = "Fleet Code"
+            boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
+            setBoxCornerRadii(dp(14).toFloat(), dp(14).toFloat(), dp(14).toFloat(), dp(14).toFloat())
+            setBoxStrokeColorStateList(strokeColors)
+            defaultHintTextColor = strokeColors
+            hintTextColor = ColorStateList.valueOf(appPalette.primary)
+            addView(codeInput, LinearLayout.LayoutParams(-1, -2))
         }
-        val brokerInput = com.google.android.material.textfield.TextInputEditText(this@MainActivity).apply {
-            hint = "MQTT TLS broker (${MqttTlsFleetTransport.DEFAULT_BROKER})"
-            setTextColor(appPalette.onSurface)
-            setHintTextColor(appPalette.onSurfaceMuted)
-            backgroundTintList = ColorStateList.valueOf(appPalette.accent)
-            setSingleLine()
-            filters = arrayOf(android.text.InputFilter.LengthFilter(96))
-            setText(FleetSettings.broker(context))
+        val joinButton = button(if (joined) "Leave" else "Join") {
+            if (FleetSettings.enabled(this@MainActivity)) {
+                FleetSettings.setEnabled(this@MainActivity, false)
+                showPage()
+            } else {
+                val normalized = FleetCrypto.normalizeCode(codeInput.text?.toString().orEmpty())
+                if (normalized.length < 4) {
+                    codeField.error = "Enter at least 4 characters"
+                } else {
+                    codeField.error = null
+                    FleetSettings.setCode(this@MainActivity, normalized)
+                    FleetSettings.setEnabled(this@MainActivity, true)
+                    maybeRequestFleet(force = true)
+                    Disk.main.postDelayed({ if (!isDestroyed) maybeRequestFleet(force = true) }, 1500L)
+                    showPage()
+                }
+            }
+        }.apply {
+            cornerRadius = dp(14)
+            minHeight = dp(52)
         }
-        val setup = column(16).apply {
-            background = GlassChamferDrawable(dark, chamfer, stroke, heroColor)
-            addView(label("Fleet live network", 22f))
-            addView(status)
-            addView(themedSwitch("Join & share with fleet", FleetSettings.enabled(context)) { enabled ->
-                FleetSettings.setCode(context, codeInput.text?.toString().orEmpty())
-                FleetSettings.setDeviceName(context, nameInput.text?.toString().orEmpty())
-                FleetSettings.setBroker(context, brokerInput.text?.toString().orEmpty())
-                FleetSettings.setEnabled(context, enabled)
-                updateFleetViews()
-            })
-            addView(nameInput)
-            addView(codeInput)
-            addView(brokerInput)
-            addView(LinearLayout(this@MainActivity).apply {
-                addView(button("Generate code") {
-                    val code = FleetCrypto.generateCode()
-                    codeInput.setText(code)
-                    FleetSettings.setCode(this@MainActivity, code)
-                    notice("Fleet code $code ready")
-                    updateFleetViews()
-                }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
-                addView(button("Save settings") {
-                    FleetSettings.setDeviceName(this@MainActivity, nameInput.text?.toString().orEmpty())
-                    FleetSettings.setCode(this@MainActivity, codeInput.text?.toString().orEmpty())
-                    FleetSettings.setBroker(this@MainActivity, brokerInput.text?.toString().orEmpty())
-                    notice(if (FleetSettings.enabled(this@MainActivity)) "Fleet settings saved" else "Saved. Turn on switch to join.")
-                    updateFleetViews()
-                }, LinearLayout.LayoutParams(0, -2, 1f))
-            })
-            addView(LinearLayout(this@MainActivity).apply {
-                addView(button("Request update") {
-                    if (FleetSettings.enabled(this@MainActivity)) {
-                        FleetManager.requestUpdate(this@MainActivity)
-                        notice("Requested latest fleet data")
-                    } else {
-                        notice("Turn on fleet switch first")
-                    }
-                }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
-                addView(button("Publish now") {
-                    if (FleetSettings.enabled(this@MainActivity)) {
-                        FleetManager.broadcastCurrent(this@MainActivity)
-                        notice("Published current snapshot")
-                    } else {
-                        notice("Turn on fleet switch first")
-                    }
-                }, LinearLayout.LayoutParams(0, -2, 1f))
-            })
-            addView(label("On-demand sync over 4G/5G, Wi-Fi, or hotspot (with LAN fallback). Telemetry is only published when requested (or when a trip completes) — no continuous background streaming. End-to-end AES-256-GCM encrypted using your Fleet Code. Live speed, Car IMU badge, and GPS are never shared.", 13f))
+        val setupCard = column(16).apply {
+            addView(codeField, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+            addView(joinButton, LinearLayout.LayoutParams(-1, -2))
         }
-        addView(card(setup).apply { setCardBackgroundColor(android.graphics.Color.TRANSPARENT) })
+        addView(card(setupCard))
 
-        addView(label("Live fleet phones", 20f))
         val liveBox = column(0).also { fleetLiveBox = it }
         addView(liveBox)
-
-        addView(LinearLayout(this@MainActivity).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(label("Saved fleet trips", 20f), LinearLayout.LayoutParams(0, -2, 1f))
-            addView(button("Clear") {
-                MaterialAlertDialogBuilder(this@MainActivity).setTitle("Clear saved fleet trips?")
-                    .setMessage("Only completed fleet summaries stored on this phone will be cleared.")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Clear") { _, _ -> FleetManager.clearCompletedTrips() }
-                    .show()
-            })
-        })
         val histBox = column(0).also { fleetHistoryBox = it }
         addView(histBox)
 
@@ -619,63 +584,45 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateFleetViews() {
-        fleetStatus?.text = FleetManager.statusText
         val liveBox = fleetLiveBox ?: return
         val histBox = fleetHistoryBox ?: return
-        val now = System.currentTimeMillis()
-        val dark = isDarkMode()
-        val chamfer = dp(16).toFloat()
-        val stroke = dp(1).coerceAtLeast(1).toFloat() * 1.15f
-        val surfaceColor = appPalette.surfaceContainer
-
         liveBox.removeAllViews()
-        val peers = FleetManager.peers
-        if (peers.isEmpty()) {
-            liveBox.addView(card(label(
-                if (FleetSettings.enabled(this)) "Waiting for other fleet phones over 4G/5G or Wi-Fi…"
-                else "Turn on fleet sharing above to view paired phones.", 14f
-            ).apply { setPadding(dp(14), dp(12), dp(14), dp(12)) }))
-        } else {
-            peers.forEach { s ->
-                val ageSec = ((now - s.updatedAtMs) / 1000L).coerceAtLeast(0L)
-                val online = (now - s.updatedAtMs) <= FleetManager.PEER_STALE_MS
-                val seenText = if (online) "Last seen ${ageSec}s ago" else "Offline (${ageSec}s ago)"
-                val scoreText = s.safetyScore?.let { "$it (${s.ratingBand})" } ?: "N/A"
-                val alerts = if (s.activeAlerts.isNotEmpty()) " · ${s.activeAlerts.joinToString(" · ")}" else ""
-                val startText = if (s.startTimeMs > 0L) {
-                    DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(s.startTimeMs))
-                } else "—"
-                val inner = column(14).apply {
-                    background = GlassChamferDrawable(dark, chamfer, stroke, surfaceColor)
-                    addView(label("${s.driverName} · ${s.deviceName}", 17f))
-                    addView(label("${s.state}$alerts · $seenText", 13f))
-                    addView(label("${decimal(s.distanceKm)} km · ${elapsed(s.durationMs)} · Started $startText", 15f))
-                    addView(label("Avg ${decimal(s.avgSpeedKmh)} km/h · Peak ${decimal(s.maxSpeedKmh)} km/h · Score $scoreText", 14f))
-                    setOnClickListener { showFleetDetail(s) }
-                }
-                liveBox.addView(card(inner).apply { setCardBackgroundColor(android.graphics.Color.TRANSPARENT) })
+        histBox.removeAllViews()
+        if (!FleetSettings.enabled(this)) return
+
+        val now = System.currentTimeMillis()
+        FleetManager.peers.forEach { s ->
+            val ageSec = ((now - s.updatedAtMs) / 1000L).coerceAtLeast(0L)
+            val online = (now - s.updatedAtMs) <= FleetManager.PEER_STALE_MS
+            val seenText = if (online) "Last seen ${ageSec}s ago" else "Offline (${ageSec}s ago)"
+            val scoreText = s.safetyScore?.let { "$it (${s.ratingBand})" } ?: "N/A"
+            val alerts = if (s.activeAlerts.isNotEmpty()) " · ${s.activeAlerts.joinToString(" · ")}" else ""
+            val startText = if (s.startTimeMs > 0L) {
+                DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(s.startTimeMs))
+            } else "—"
+            val inner = column(14).apply {
+                addView(label("${s.driverName} · ${s.deviceName}", 17f))
+                addView(label("${s.state}$alerts · $seenText", 13f).apply { setTextColor(appPalette.onSurfaceMuted) })
+                addView(label("${decimal(s.distanceKm)} km · ${elapsed(s.durationMs)} · Started $startText", 15f))
+                addView(label("Avg ${decimal(s.avgSpeedKmh)} km/h · Peak ${decimal(s.maxSpeedKmh)} km/h · Score $scoreText", 14f))
+                setOnClickListener { showFleetDetail(s) }
             }
+            liveBox.addView(card(inner))
         }
 
-        histBox.removeAllViews()
-        val trips = FleetManager.completedTrips
-        if (trips.isEmpty()) {
-            histBox.addView(card(label("No completed fleet trips yet.", 14f)
-                .apply { setPadding(dp(14), dp(12), dp(14), dp(12)) }))
-        } else {
-            trips.take(30).forEach { s ->
-                val date = if (s.startTimeMs > 0L) {
-                    DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(s.startTimeMs))
-                } else "Completed trip"
-                val scoreText = s.safetyScore?.let { "$it (${s.ratingBand})" } ?: "N/A"
-                val inner = column(14).apply {
-                    background = GlassChamferDrawable(dark, chamfer, stroke, surfaceColor)
-                    addView(label("$date · ${s.driverName} (${s.deviceName})", 15f))
-                    addView(label("${decimal(s.distanceKm)} km · ${elapsed(s.durationMs)} · Avg ${decimal(s.avgSpeedKmh)} · Max ${decimal(s.maxSpeedKmh)} · Score $scoreText", 13f))
-                    setOnClickListener { showFleetDetail(s) }
-                }
-                histBox.addView(card(inner).apply { setCardBackgroundColor(android.graphics.Color.TRANSPARENT) })
+        FleetManager.completedTrips.take(30).forEach { s ->
+            val date = if (s.startTimeMs > 0L) {
+                DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(s.startTimeMs))
+            } else "Completed trip"
+            val scoreText = s.safetyScore?.let { "$it (${s.ratingBand})" } ?: "N/A"
+            val inner = column(14).apply {
+                addView(label("$date · ${s.driverName} (${s.deviceName})", 15f))
+                addView(label("${decimal(s.distanceKm)} km · ${elapsed(s.durationMs)} · Avg ${decimal(s.avgSpeedKmh)} · Max ${decimal(s.maxSpeedKmh)} · Score $scoreText", 13f).apply {
+                    setTextColor(appPalette.onSurfaceMuted)
+                })
+                setOnClickListener { showFleetDetail(s) }
             }
+            histBox.addView(card(inner))
         }
     }
 

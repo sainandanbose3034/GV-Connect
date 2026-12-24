@@ -1,33 +1,130 @@
 # GV-Connect changelog
 
-## 1.1.5
+This document tracks the full evolution of **GV-Connect** (`com.telesync.sensorprobe`) — how it started from diagnosing the Grand Vitara head unit and grew into a full local trip logger, safety scorer, and encrypted fleet viewer.
 
-- Added **local driving-safety scoring** using Android Auto car sensors only (`CarHardwareManager`: speed, accelerometer, gyroscope at `UPDATE_RATE_NORMAL` with graceful fallback when a sensor is omitted or unsupported).
-- Added compound safety metrics and alerts: **Harsh Braking (`HB`)**, **Harsh Acceleration (`HA`)**, **Harsh Turn (`HT`)**, **Acceleration Before Turn (`ABT`)**, **Braking After Turn (`BAT`)**, **Over Speed Limit (`OSL`)** (configurable `Off`/`60`/`80`/`90`/`100`/`120 km/h` with hysteresis and duration), **Frequent Acceleration & Braking (`FAB`)**, **Prolonged Driving (`PD`)** (> 3 h continuous driving, resets after ≥ 15 min break), and offline local time-of-day **Peak Hrs / Leisure Hrs** weighting (`08:00–11:00` and `17:00–21:00`).
-- Updated **TripStore** and **CSV export** with backward-compatible defaults (`score = N/A` below `2 km`, rating bands `Excellent`/`Good`/`Fair`/`Needs Focus`, compact `Car IMU` / `Speed only` badge, and **"Exclude trips < 1 km"** filter in Reports).
-- Added **Fleet live network** (`Fleet.kt`): AES-256-GCM encrypted **on-demand** sync over MQTT 3.1.1 over TLS (`broker.emqx.io:8883` default, custom broker editable) with LAN UDP broadcast (`45777`) fallback. Live speed, Car IMU status, and GPS are never shared. Added `INTERNET` and `ACCESS_NETWORK_STATE` permissions only (no location permission).
-- Moved phone navigation to a floating **45°-chamfered glass bottom tab bar** with an overflowing draggable flat-glass slider pebble (no gradients).
-- Extended the **App & HUD theme** presets (`Sage`, `Ocean`, `Amber`, `Crimson`, `Graphite`) and Material You dynamic colors consistently across the **entire phone app** (surfaces, cards, buttons, switches, inputs, dropdown spinners, filter chips, report chart, system bars, and tab bar), plus HUD and widget.
+---
 
-## 1.1.4
+## Journey at a glance
 
-- Added a **45°-chamfered transparent glass panel** design with clean typography sitting directly on the glass for the Android Auto HUD, the phone **Live Trip** screen, and the home-screen widget.
-- Added a **resizable home-screen widget** (`GvTripWidgetProvider`) that follows the phone's Material You theme (or the chosen HUD accent theme) and exposes a Start/Pause/Resume action.
+| Version | Milestone |
+| --- | --- |
+| `0.1.0` | **SensorProbe** — Diagnostic app built on Zorin OS to probe Android Auto sensors on the Maruti Suzuki Grand Vitara SmartPlay Pro+ (`Clarion DA2-M20E`, firmware `0750`, part `3A102-76T00`). |
+| `1.0` | **Grand Vitara Trip Logger** — Original standalone recorder saving basic trip metrics on-device. |
+| `1.1.0` | **GV-Connect** — Added car connection gate, multi-driver profiles, offline history, reports, CSV export, and compact Android Auto HUD. |
+| `1.1.2` | Field drive surfaced a Start Trip notification crash (`InvalidParameterException`), parked/frozen metric reports, and an unconfirmed pill-mask clipping report. |
+| `1.1.3` | **Trip reliability** — Fixed notification intent crash, added 5 s atomic checkpoint recovery, Resume Previous Trip, Pause/Resume controls, capped 5 s integration, 120 s inferred auto-pause, and corner/cutout insets. |
+| `1.1.4` | **Glass UI & controls** — 45°-chamfered glass HUD/cards, 5 theme presets, resizable 50%-opacity home-screen widget, configurable auto-pause delay, auto-start (> 15 km/h), and connect-time driver prompt. |
+| `1.1.5` (released `7f98a7a`) | **Safety scoring, Fleet & full theming** — Car-sensor 3-axis IMU safety scoring (`HB`, `HA`, `HT`, `ABT`, `BAT`, `OSL`, `FAB`, `PD`, Peak/Leisure hours), AES-256-GCM encrypted Fleet sync (TLS MQTT + LAN UDP), bottom slider tab bar, and consistent full phone-app theming. |
+| `1.1.5` (local working tree, pushed to phone) | **Material 3 polish** — Simplified Fleet screen to just **Fleet Code** + **Join/Leave** with automatic requests only while viewing; changed bottom slider to a solid overflowing Material 3 pill with magnified active text. |
+
+---
+
+## Current local status (`1.1.5` working tree — NOT pushed to GitHub)
+
+Changes in `GlassPill.kt` and `MainActivity.kt` built into the local APK (`SHA-256 cdda8b5e10d99fe69d22b05fb8ee4d5d8d0fca06dcad53fc9079e9275303e5c6`, `23/23` unit tests passing):
+
+- **Simplified Material 3 Fleet screen (`MainActivity.kt`):**
+  - Replaced the cluttered multi-field setup card (device name, broker, toggle switch, Generate/Save/Request/Publish buttons, long description) with a single clean Material 3 card containing **only** an outlined **Fleet Code** field (`TextInputLayout`) and a **Join / Leave** button.
+  - **Auto-request only while viewing:** Opening the **Fleet** tab (or tapping **Join**) triggers an immediate encrypted request and refreshes every 5 s only while the Fleet tab is visible and resumed. Leaving the tab or closing the app stops requests immediately.
+  - Peer cards and completed fleet trip cards render cleanly underneath using Material 3 cards only once joined and data arrives.
+  - Backend encryption (`AES-256-GCM`), MQTT 3.1.1 over TLS (`broker.emqx.io:8883`), and LAN UDP (`45777`) fallback remain automatic in `Fleet.kt`.
+- **Material 3 solid pill bottom slider (`GlassPill.kt`, `MainActivity.kt`):**
+  - Replaced the translucent glass slider bar and pebble with a solid Material 3 pill track (`surfaceContainer`) and solid overflowing active pill (`primary`, subtle drop shadow, no gradients or glass transparency).
+  - Kept the active tab label magnified (`+16%`, medium weight, `onPrimary`) inside the moving pill while inactive labels stay muted (`onSurfaceMuted`).
+- **Not included / not pushed:** No OTA update installer code was added or pushed.
+
+---
+
+## 1.1.5 (committed `7f98a7a`, released as `v1.1.5`)
+
+- **Local driving-safety scoring (`TripEngine.kt`, car sensors only):**
+  - Upgraded `CarHardwareManager` car accelerometer and gyroscope listeners from `UPDATE_RATE_UI` to `UPDATE_RATE_NORMAL` with graceful fallback when a host omits or restricts IMU sensors (`SecurityException`, `UnsupportedOperationException`, or non-`STATUS_SUCCESS`).
+  - Full 3-axis `(x, y, z)` capture with orientation-agnostic gravity low-pass filtering, gyro yaw-rate magnitude, and 15 s rolling ring buffers. No phone IMU, phone GPS, location permission, maps, or cloud APIs.
+  - Added top-level `SafetyConfig` threshold block and new metrics:
+    - **Harsh Braking (`HB`)** & **Harsh Acceleration (`HA`)** (3 s cooldown, corroborated by speed `dv/dt` and car IMU when available)
+    - **Harsh Turn (`HT`)** (gyro yaw magnitude while moving, 3 s cooldown)
+    - **Acceleration Before Turn (`ABT`)** & **Braking After Turn (`BAT`)** (compound sequence within 4 s of a turn)
+    - **Over Speed Limit (`OSL`)** (configurable `Off` / `60` / `80` / `90` / `100` / `120 km/h`, 4 km/h hysteresis, episode count + `overSpeedMs` duration)
+    - **Frequent Acceleration & Braking (`FAB`)** (3+ HA/HB within 45 s window, 45 s cooldown)
+    - **Prolonged Driving (`PD`)** (> 3 h continuous driving alert, resets after ≥ 15 min rest)
+    - **Peak Hrs / Leisure Hrs** offline local time-of-day weighting (`08:00–11:00` and `17:00–21:00`, `1.25x`, toggleable in Settings)
+  - Distance-normalized 0–100 `safetyScore(...)` (`N/A` below `2 km`, rating bands `85–100 Excellent`, `68–84 Good`, `50–67 Fair`, `< 50 Needs Focus`).
+  - Live alert badge (`OSL` / `PD 3h+`) surfaced compactly on `CarHud.kt`, `GvTripWidgetProvider.kt`, and the trip notification.
+- **Persistence & Reports (`TripStore.kt`, `Reports.kt`):**
+  - Extended `Trip` and `TripJson` with backward-compatible defaults (`accelBeforeTurnCount`, `brakeAfterTurnCount`, `overSpeedCount`, `overSpeedMs`, `frequentAccelBrakeCount`, `prolongedDrivingCount`, `peakHoursEventCount`, `carImuAvailable`).
+  - Appended 9 new columns to CSV export without breaking existing column order.
+  - Added `Car IMU` / `Speed only` badge, full event breakdown in Trip Detail/Reports, and **"Exclude trips < 1 km"** filter toggle.
+- **Fleet live network (`Fleet.kt`, `AndroidManifest.xml`):**
+  - Added `INTERNET` and `ACCESS_NETWORK_STATE` permissions only (no location permission).
+  - Pure-Kotlin MQTT 3.1.1 over TLS client (`MqttCodec`, `MqttTlsFleetTransport`, default `broker.emqx.io:8883`, SHA-256 hashed topic) + `LanFleetTransport` (UDP broadcast `45777`).
+  - End-to-end **AES-256-GCM** encryption keyed by the shared Fleet Code.
+  - On-demand request/reply sync plus retained completed trip summaries (`fleet-trips.json`, deduped by `tripId`, max 100). Live speed, Car IMU status, and GPS are never shared.
+- **Bottom navigation & full phone theming (`GlassPill.kt`, `Reports.kt`, `MainActivity.kt`):**
+  - Moved navigation tabs to the bottom inside a draggable overflowing slider bar (with gradients removed).
+  - Added `AppPalette` light/dark tokens to all 5 presets (`Sage`, `Ocean`, `Amber`, `Crimson`, `Graphite`) and wired both preset and Material You colors consistently across the phone app (root, system bars, header, Live, Fleet, History chips, Reports chart, Settings, switches, buttons, cards, text inputs, dialogs, dropdown spinners), HUD, and widget.
+  - Expanded unit test suite to **23 tests** in `TripTest.kt`.
+
+---
+
+## 1.1.4 (committed `793679f` + `ef9deb6`, released as `v1.1.4`)
+
+- Added **45°-chamfered transparent glass panel** design with clean typography sitting directly on the glass for the Android Auto HUD, phone **Live Trip** screen, and home-screen widget.
+- Added **resizable home-screen widget** (`GvTripWidgetProvider`) with **50% opacity** (`0x80`) app-theme / Material You background fill and Start/Pause/Resume action (`ef9deb6`).
 - Added **HUD & card theme** presets under **Settings → Appearance**: `Sage` (default), `Ocean`, `Amber`, `Crimson`, and `Graphite`.
-- Added **Auto-pause delay** selector under **Settings → Sensors & alerts** (`15 seconds`, `30 seconds`, `1 minute`, `2 minutes (default)`, `Off`).
+- Added **Auto-pause delay** selector under **Settings → Sensors & alerts** (`15 s`, `30 s`, `1 min`, `2 min (default)`, `Off`).
 - Added **Auto-start trip above 15 km/h** toggle under **Settings → Sensors & alerts**.
 - Added **Ask for driver on Android Auto connect** prompt (with Settings toggle, default on) on both Android Auto and the phone, returning straight to the home screen after selection.
 
-## 1.1.3
+---
 
-- Fixed a crash when Android Auto built the trip notification. Its View and Pause/Resume actions now use separate car service intents.
-- Trips checkpoint every five seconds while vehicle speed samples arrive. After a process exit, GV-Connect restores the last saved checkpoint into History. **Resume Previous Trip** continues the latest trip for the active driver under its original trip ID.
-- Live distance includes the latest vehicle-speed interval and counts up to five seconds per reading. Missing readings break the interval. Paused time is excluded from trip duration.
-- Trips pause after two minutes of continuous near-zero vehicle speed and resume on motion. AndroidX Car App 1.4.0 does not expose projected parking brake or gear state, so prolonged stops can also trigger this pause. Trips finish when Android Auto disconnects. Manual pause is also available.
-- The phone layout accounts for reported display corners, cutouts, and system bars. The full-height pill clipping reported on 1.1.2 still needs reproduction.
+## 1.1.3 (committed `b4a91f5` + `74d2e91`, released as `v1.1.3`)
 
-## 1.1.2 field reports
+- Fixed the confirmed **Start Trip crash** (`InvalidParameterException` in `TripNotification.publish`): View and Pause/Resume notification actions now use separate explicit car service intents instead of copying a mutated `CarPendingIntent`.
+- Added atomic **5-second checkpoints** (`active-trip.json`) with startup recovery into `trips.json` and upsert-by-ID continuation via **Resume Previous Trip**.
+- Live distance previews the latest vehicle-speed interval and caps sample intervals at 5 seconds. Missing readings break the interval; paused time is excluded from trip duration.
+- Changed automatic finalization to Android Auto disconnect instead of screen teardown. Added Pause/Resume controls on phone, HUD, and notification.
+- Added inferred **auto-pause after 120 seconds** of continuous near-zero valid vehicle speed (`≤ 1 km/h`), resuming on motion (Car App Library 1.4.0 exposes no projected parking-brake or gear API).
+- Phone layout now respects reported display rounded corners, cutouts, and system bars.
+- Updated `docs/setup.md` and `README.md` with **DHU 2.1-linux** testing notes (`800×480`, `speed` / `restrict` commands). Created standalone local simulator wrapper `dhu_control.py` outside the repo.
 
-- Confirmed repeated Start Trip crashes during notification updates. A reused pending-intent target caused `InvalidParameterException`.
-- Reported active trip disappearing after parking and trip metrics stalling while live speed continued.
-- Reported the title and first tab clipping inside a pill-shaped phone window. Current device geometry reports standard rounded corners and a camera cutout. The source of the full-window mask is unconfirmed.
+---
+
+## 1.1.2 field reports (archived, GitHub issues `#1`–`#4`)
+
+- **Issue `#1` (closed in `1.1.3`):** Confirmed repeated Start Trip crashes from `InvalidParameterException` in `TripNotification.publish(GvApplication.kt:89)`.
+- **Issue `#2` (open):** Android killed GV-Connect when Android Auto's `ProjectionStateProvider` died (distinct from the notification crash).
+- **Issue `#3` (open):** Reported active trip disappearing after parking and trip metrics freezing while live speed kept changing.
+- **Issue `#4` (open):** Reported title and first tab clipping inside a pill-shaped phone window (cause unconfirmed).
+
+---
+
+## 1.1.0 (committed `1df26cf` + `0b9bc95`)
+
+- Initial **GV-Connect** Android app (`com.telesync.sensorprobe`) replacing the single-driver Trip Logger.
+- Added Android Auto connection gate, compact HUD, multi-driver profiles (`DriverRepository.kt`), offline Trip History, Reports with charts and CSV export, and vehicle-speed-only telemetry policy (no phone location permission).
+- Archived the reconstructed **SensorProbe 0.1.0** baseline and documented the Grand Vitara head-unit findings in `docs/project-history.md`.
+
+---
+
+## Grand Vitara Trip Logger 1.0 (pre-repo baseline)
+
+- First standalone recorder for the Maruti Suzuki Grand Vitara using Android Auto vehicle speed to record and display trip duration, distance, and average speed with local storage.
+
+---
+
+## SensorProbe 0.1.0 (origin)
+
+- Started by inspecting the **SmartPlay Pro+ Clarion DA2-M20E** head unit (`firmware 0750`, part `3A102-76T00`) and SmartPlay Pro Sync app, which exposed no continuous live telemetry or developer shell.
+- Built **SensorProbe** on Zorin OS to capture Android Auto hardware sensor capabilities directly from the car:
+  - **Available:** Speed (`2`), Parking brake (`6`, not exposed by Car App 1.4), Night mode (`9`), Location (`10`, unused), Driving status (`11`), Accelerometer (`14`), GPS satellite (`17`, unused), Gyroscope (`18`).
+  - **Not exposed:** Fuel level, estimated range, odometer/mileage, radio, car control, vendor extensions.
+- Set up local **Desktop Head Unit (DHU)** testing using the **800 × 480, 160 dpi, 60 fps, touch** Grand Vitara profile.
+
+---
+
+## Parked ideas (not implemented yet)
+
+- **Quiet Android Auto rail card:** Experiment with `CATEGORY_NAVIGATION` + `setOngoing(true)` + `CarAppExtender` (`IMPORTANCE_DEFAULT` quiet rail, `IMPORTANCE_HIGH` on start/pause/resume).
+- **Trip route map:** OpenStreetMap (`osmdroid`) + local `routes/<tripId>.json` behind an opt-in toggle (GPS source TBD).
+- **OTA update checker:** Standard GitHub Releases metadata check + SHA-256 verification (not built, not pushed).
+- **OBD-II + ESP32 logger:** Separate read-only hardware phase for fuel level and odometer/mileage.

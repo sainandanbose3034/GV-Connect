@@ -256,8 +256,8 @@ internal class GlassChamferDrawable(
 }
 
 /**
- * Bottom navigation bar styled as a 45-degree chamfered glass strip with an
- * overflowing translucent glass slider pebble that glides smoothly across tabs.
+ * Bottom navigation bar styled as a Material 3 pill strip with an overflowing
+ * solid pill slider and magnified active label.
  */
 internal class GlassSliderTabBar(
     context: android.content.Context,
@@ -265,22 +265,16 @@ internal class GlassSliderTabBar(
     initialIndex: Int,
     private val dark: Boolean,
     private val trackBaseColor: Int,
-    private val textColor: Int,
+    private val pillColor: Int,
+    private val activeTextColor: Int,
     private val mutedTextColor: Int,
-    private val accentColor: Int,
-    private val rimColor: Int,
     private val onSelect: (Int) -> Unit
 ) : android.view.View(context) {
     private val density = resources.displayMetrics.density.coerceAtLeast(1f)
-    private val trackPath = Path()
     private val trackRect = RectF()
     private val pebbleRect = RectF()
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
-    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
-    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeJoin = Paint.Join.MITER
-    }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val regular = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
     private val medium = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
@@ -288,13 +282,12 @@ internal class GlassSliderTabBar(
     private var selectedIndex = initialIndex.coerceIn(0, (labels.size - 1).coerceAtLeast(0))
     private var sliderPos = selectedIndex.toFloat()
     private var animator: android.animation.ValueAnimator? = null
-    private var lastTouchX = 0f
 
     init {
         isClickable = true
         isFocusable = true
         contentDescription = "Navigation tabs"
-        // Allow the glass slider pebble to visually overflow above and below the bar.
+        // Allow the solid slider pill to visually overflow above and below the bar.
         setPadding(0, 0, 0, 0)
     }
 
@@ -329,12 +322,10 @@ internal class GlassSliderTabBar(
         val tabWidth = ((width - padX * 2f) / labels.size).coerceAtLeast(1f)
         when (event.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN -> {
-                lastTouchX = event.x
                 animator?.cancel()
                 return true
             }
             android.view.MotionEvent.ACTION_MOVE -> {
-                lastTouchX = event.x
                 sliderPos = ((event.x - padX) / tabWidth - 0.5f).coerceIn(0f, labels.lastIndex.toFloat())
                 invalidate()
                 return true
@@ -369,26 +360,20 @@ internal class GlassSliderTabBar(
         val w = width.toFloat()
         val h = height.toFloat()
         val padX = 10f * density
-        val overflowY = 7f * density // Pebble extends 7dp above and below the bar!
+        val overflowY = 7f * density // Solid pill extends 7dp above and below the bar.
         val trackTop = overflowY
         val trackBottom = h - overflowY
-        val trackChamfer = 14f * density
-        val stroke = (1.15f * density).coerceIn(1f, 1.8f)
 
-        // 1. Flat translucent chamfered bar track (no gradient).
+        // 1. Solid Material 3 pill track.
         trackRect.set(padX, trackTop, w - padX, trackBottom)
-        GlassCanvas.buildChamferPath(trackPath, trackRect, trackChamfer)
-        fillPaint.color = (trackBaseColor and 0x00FFFFFF) or (if (dark) 0xE6000000.toInt() else 0xEC000000.toInt())
-        canvas.drawPath(trackPath, fillPaint)
-        rimPaint.shader = null
-        rimPaint.strokeWidth = stroke
-        rimPaint.color = rimColor
-        canvas.drawPath(trackPath, rimPaint)
+        val trackRadius = trackRect.height() * 0.5f
+        fillPaint.color = trackBaseColor
+        canvas.drawRoundRect(trackRect, trackRadius, trackRadius, fillPaint)
 
         val tabCount = labels.size
         val tabW = trackRect.width() / tabCount
 
-        // 2. Inactive tab labels underneath the glass pebble.
+        // 2. Inactive tab labels.
         val baseSize = 11.5f * density
         val maxLabelW = (tabW - 6f * density).coerceAtLeast(16f)
         val centerY = trackRect.centerY()
@@ -404,7 +389,7 @@ internal class GlassSliderTabBar(
             canvas.drawText(labels[i], cx, centerY - (textPaint.ascent() + textPaint.descent()) * 0.5f, textPaint)
         }
 
-        // 3. Overflowing flat translucent glass slider pebble (zero gradient).
+        // 3. Overflowing solid Material 3 active pill.
         val pebbleOverflowX = 3f * density
         val pLeft = trackRect.left + sliderPos * tabW - pebbleOverflowX
         val pRight = pLeft + tabW + pebbleOverflowX * 2f
@@ -413,24 +398,15 @@ internal class GlassSliderTabBar(
         pebbleRect.set(pLeft, pTop, pRight, pBottom)
         val pRadius = pebbleRect.height() * 0.5f
 
-        shadowPaint.color = if (dark) 0x38000000 else 0x1E000000
-        pebbleRect.offset(0f, 1.5f * density)
+        shadowPaint.color = if (dark) 0x44000000 else 0x26000000
+        pebbleRect.offset(0f, 2f * density)
         canvas.drawRoundRect(pebbleRect, pRadius, pRadius, shadowPaint)
-        pebbleRect.offset(0f, -1.5f * density)
+        pebbleRect.offset(0f, -2f * density)
 
-        fillPaint.color = if (dark) 0x22FFFFFF else 0x52FFFFFF
+        fillPaint.color = pillColor
         canvas.drawRoundRect(pebbleRect, pRadius, pRadius, fillPaint)
 
-        val rimStroke = (1.3f * density).coerceIn(1.1f, 1.9f)
-        val half = rimStroke * 0.5f
-        val innerP = RectF(pebbleRect.left + half, pebbleRect.top + half, pebbleRect.right - half, pebbleRect.bottom - half)
-        val innerR = (innerP.height() * 0.5f).coerceAtLeast(0f)
-        rimPaint.shader = null
-        rimPaint.strokeWidth = rimStroke
-        rimPaint.color = (accentColor and 0x00FFFFFF) or (if (dark) 0x99000000.toInt() else 0x80000000.toInt())
-        canvas.drawRoundRect(innerP, innerR, innerR, rimPaint)
-
-        // 4. Magnified active tab label inside the overflowing glass pebble.
+        // 4. Magnified active tab label centered inside the solid pill.
         val activeIdx = sliderPos.toInt().coerceIn(0, labels.lastIndex)
         val nextIdx = (activeIdx + 1).coerceIn(0, labels.lastIndex)
         val candidates = if (activeIdx == nextIdx) listOf(activeIdx) else listOf(activeIdx, nextIdx)
@@ -438,14 +414,14 @@ internal class GlassSliderTabBar(
             val proximity = (1f - kotlin.math.abs(sliderPos - i)).coerceIn(0f, 1f)
             if (proximity <= 0.35f) continue
             val cx = trackRect.left + (i + 0.5f) * tabW
-            val mag = 1f + 0.10f * proximity
+            val mag = 1f + 0.16f * proximity
             textPaint.typeface = medium
             textPaint.textSize = baseSize * mag
             val measured = textPaint.measureText(labels[i])
-            if (measured > maxLabelW * 1.06f) {
-                textPaint.textSize = textPaint.textSize * (maxLabelW * 1.06f) / measured
+            if (measured > maxLabelW * 1.12f) {
+                textPaint.textSize = textPaint.textSize * (maxLabelW * 1.12f) / measured
             }
-            textPaint.color = textColor
+            textPaint.color = activeTextColor
             canvas.drawText(labels[i], cx, centerY - (textPaint.ascent() + textPaint.descent()) * 0.5f, textPaint)
         }
     }

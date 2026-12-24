@@ -140,7 +140,7 @@ class GvTripWidgetProvider : AppWidgetProvider() {
             val statusText = when {
                 !connected -> "Car disconnected"
                 TripEngine.autoPaused -> "Auto Paused"
-                state == TripEngine.State.RECORDING -> "Recording"
+                state == TripEngine.State.RECORDING -> TripEngine.activeAlertBadge ?: "Recording"
                 state == TripEngine.State.PAUSED -> "Paused"
                 else -> "Ready"
             }

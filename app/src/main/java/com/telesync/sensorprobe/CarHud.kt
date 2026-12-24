@@ -80,7 +80,9 @@ internal class CarHud(private val context: CarContext) : SurfaceCallback {
         speed = if (kmh == null) "— km/h" else String.format(Locale.US, "%.0f km/h", kmh)
         timer = elapsed(trip?.durationMs ?: 0)
         distance = String.format(Locale.US, "%.2f km", trip?.distanceKm ?: 0.0)
-        average = String.format(Locale.US, "Avg %.1f km/h", trip?.avgSpeedKmh ?: 0.0)
+        val alert = TripEngine.activeAlertBadge
+        val baseAvg = String.format(Locale.US, "Avg %.1f km/h", trip?.avgSpeedKmh ?: 0.0)
+        average = if (alert != null) "$baseAvg · $alert" else baseAvg
         val state = TripEngine.state
         recording = state == TripEngine.State.RECORDING
         driver = trip?.driverName ?: TripEngine.tripDriver?.name.orEmpty()

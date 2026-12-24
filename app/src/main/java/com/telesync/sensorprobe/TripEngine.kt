@@ -7,10 +7,76 @@ import androidx.car.app.hardware.CarHardwareManager
 import androidx.car.app.hardware.common.CarValue
 import androidx.car.app.hardware.common.OnCarDataAvailableListener
 import androidx.car.app.hardware.info.*
+import java.time.Instant
+import java.time.ZoneId
+import java.util.ArrayDeque
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
+
+/** Tunable driving-safety thresholds kept in one place for post-drive calibration. */
+internal object SafetyConfig {
+    // Sampling & rolling ring buffer
+    const val BUFFER_WINDOW_MS = 15_000L
+    const val GRAVITY_ALPHA = 0.90
+    const val MIN_SPEED_GAP_MS = 200L
+    const val MAX_SPEED_GAP_MS = 3_000L
+    const val MAX_INTERVAL_MS = 5_000L
+    const val MOVING_SPEED_MPS = 1.0 / 3.6
+
+    // Event thresholds
+    const val HARSH_BRAKE_MPS2 = -3.0
+    const val HARSH_ACCEL_MPS2 = 3.0
+    const val ACCEL_SURGE_MPS2 = 3.2
+    const val ACCEL_TREND_CONFIRM_MPS2 = 1.2
+    const val ABT_SPEED_ACCEL_MPS2 = 2.5
+    const val BUMP_ACCEL_MPS2 = 4.0
+    const val HARSH_TURN_RAD_S = 0.55
+    const val HARSH_TURN_MIN_SPEED_MPS = 10.0 / 3.6
+    const val TURN_WINDOW_MS = 4_000L
+    const val EVENT_COOLDOWN_MS = 3_000L
+
+    // Sustained & compound events
+    const val OSL_HYSTERESIS_KMH = 4.0
+    const val FAB_WINDOW_MS = 45_000L
+    const val FAB_MIN_EVENTS = 3
+    const val FAB_COOLDOWN_MS = 45_000L
+    const val PROLONGED_DRIVE_MS = 3L * 3_600_000L
+    const val REST_RESET_MS = 15L * 60_000L
+
+    // Offline local time-of-day windows (end hour exclusive)
+    const val PEAK_MORNING_START_HR = 8
+    const val PEAK_MORNING_END_HR = 11
+    const val PEAK_EVENING_START_HR = 17
+    const val PEAK_EVENING_END_HR = 21
+
+    // Score formula & eligibility
+    const val MIN_SCORE_DISTANCE_KM = 2.0
+    const val SHORT_TRIP_FILTER_KM = 1.0
+    const val PEAK_EVENT_MULTIPLIER = 1.25
+    const val PENALTY_HB = 8.0
+    const val PENALTY_HA = 6.0
+    const val PENALTY_HT = 5.0
+    const val PENALTY_ABT = 7.0
+    const val PENALTY_BAT = 7.0
+    const val PENALTY_OSL = 6.0
+    const val PENALTY_OSL_PER_MIN = 3.0
+    const val PENALTY_FAB = 9.0
+    const val PENALTY_BUMP = 1.5
+    const val DISTANCE_NORM_FLOOR_KM = 2.0
+    const val DISTANCE_NORM_REF_KM = 10.0
+
+    // Rating bands
+    const val BAND_EXCELLENT_MIN = 85
+    const val BAND_GOOD_MIN = 68
+    const val BAND_FAIR_MIN = 50
+
+    // Default user settings
+    const val DEFAULT_SPEED_LIMIT_KMH = 80
+    val speedLimitOptions = listOf(0, 60, 80, 90, 100, 120)
+}
 
 fun elapsed(ms: Long) = String.format(Locale.US, "%02d:%02d:%02d",
     ms / 3600000, ms / 60000 % 60, ms / 1000 % 60)
@@ -18,8 +84,75 @@ fun elapsed(ms: Long) = String.format(Locale.US, "%02d:%02d:%02d",
 internal fun smoothness(brake: Int, accel: Int, corner: Int, bump: Int) =
     (100 - 8L * brake - 6L * accel - 4L * corner - 3L * bump).coerceIn(0, 100).toInt()
 
-internal class TripMeter(private val start: Long, private val wallStart: Long,
-                         val driver: Driver, private val previous: Trip? = null) {
+internal fun safetyBand(score: Int?): String = when {
+    score == null -> "N/A"
+    score >= SafetyConfig.BAND_EXCELLENT_MIN -> "Excellent"
+    score >= SafetyConfig.BAND_GOOD_MIN -> "Good"
+    score >= SafetyConfig.BAND_FAIR_MIN -> "Fair"
+    else -> "Needs Focus"
+}
+
+internal fun isPeakHour(wallTimeMs: Long, zone: ZoneId = ZoneId.systemDefault()): Boolean {
+    val hour = Instant.ofEpochMilli(wallTimeMs).atZone(zone).hour
+    return hour in SafetyConfig.PEAK_MORNING_START_HR until SafetyConfig.PEAK_MORNING_END_HR ||
+        hour in SafetyConfig.PEAK_EVENING_START_HR until SafetyConfig.PEAK_EVENING_END_HR
+}
+
+internal fun safetyScore(
+    distanceKm: Double,
+    brake: Int,
+    accel: Int,
+    turn: Int,
+    bump: Int,
+    accelBeforeTurn: Int,
+    brakeAfterTurn: Int,
+    overSpeedCount: Int,
+    overSpeedMs: Long,
+    frequentAccelBrake: Int,
+    peakHoursEventCount: Int,
+    peakWeightingEnabled: Boolean
+): Int? {
+    if (distanceKm < SafetyConfig.MIN_SCORE_DISTANCE_KM) return null
+    val rawPenalty =
+        SafetyConfig.PENALTY_HB * brake +
+        SafetyConfig.PENALTY_HA * accel +
+        SafetyConfig.PENALTY_HT * turn +
+        SafetyConfig.PENALTY_ABT * accelBeforeTurn +
+        SafetyConfig.PENALTY_BAT * brakeAfterTurn +
+        SafetyConfig.PENALTY_OSL * overSpeedCount +
+        SafetyConfig.PENALTY_OSL_PER_MIN * (overSpeedMs / 60_000.0) +
+        SafetyConfig.PENALTY_FAB * frequentAccelBrake +
+        SafetyConfig.PENALTY_BUMP * bump
+    val totalEvents = brake + accel + turn + accelBeforeTurn + brakeAfterTurn +
+        overSpeedCount + frequentAccelBrake + bump
+    val peakShare = if (peakWeightingEnabled && totalEvents > 0) {
+        (peakHoursEventCount.toDouble() / totalEvents).coerceIn(0.0, 1.0)
+    } else 0.0
+    val multiplier = 1.0 + peakShare * (SafetyConfig.PEAK_EVENT_MULTIPLIER - 1.0)
+    val normFactor = (SafetyConfig.DISTANCE_NORM_REF_KM /
+        maxOf(distanceKm, SafetyConfig.DISTANCE_NORM_FLOOR_KM)).coerceIn(0.25, 1.0)
+    return (100.0 - rawPenalty * multiplier * normFactor).roundToInt().coerceIn(0, 100)
+}
+
+internal data class SpeedSample(val timeMs: Long, val mps: Double, val accelMps2: Double?)
+internal data class ImuSample(
+    val timeMs: Long,
+    val x: Double,
+    val y: Double,
+    val z: Double,
+    val gyro: Boolean,
+    val dynamicMag: Double
+)
+
+internal class TripMeter(
+    private val start: Long,
+    private val wallStart: Long,
+    val driver: Driver,
+    private val previous: Trip? = null,
+    private var speedLimitKmh: Int = 0,
+    private var peakWeightingEnabled: Boolean = true,
+    private val timeZone: ZoneId = ZoneId.systemDefault()
+) {
     private val id = previous?.id ?: UUID.randomUUID().toString()
     private var lastTime: Long? = null
     private var lastSpeed = 0.0
@@ -33,72 +166,313 @@ internal class TripMeter(private val start: Long, private val wallStart: Long,
     private var accel = previous?.rapidAccelCount ?: 0
     private var corner = previous?.sharpCornerCount ?: 0
     private var bump = previous?.bumpCount ?: 0
-    private var motionSamples = if (previous?.smoothnessScore != null) 1 else 0
+    private var accelBeforeTurn = previous?.accelBeforeTurnCount ?: 0
+    private var brakeAfterTurn = previous?.brakeAfterTurnCount ?: 0
+    private var overSpeedCount = previous?.overSpeedCount ?: 0
+    private var overSpeedMs = previous?.overSpeedMs ?: 0L
+    private var frequentAccelBrake = previous?.frequentAccelBrakeCount ?: 0
+    private var prolongedDriving = previous?.prolongedDrivingCount ?: 0
+    private var peakEvents = previous?.peakHoursEventCount ?: 0
+    private var hasSpeedSample = (previous?.sampleCount ?: 0) > 0
+    private var hasAccelSample = false
+    private var hasGyroSample = false
+    private val previousImu = previous?.carImuAvailable == true
+
     private var pausedAt: Long? = null
     private var pausedDuration = 0L
+    private var segmentStartMs = start
+    private var continuousDriveMs = 0L
+    private var prolongedFlagged = false
+    var inOverSpeed: Boolean = false
+        private set
+    val isProlongedDriving: Boolean get() = prolongedFlagged
+    val carImuAvailable: Boolean get() = hasAccelSample || hasGyroSample || previousImu
+
+    // Orientation-agnostic low-pass gravity baseline for the car accelerometer.
+    private var gravityReady = false
+    private var gx = 0.0
+    private var gy = 0.0
+    private var gz = 0.0
+
+    // Rolling 15 s ring buffers for compound-event detection.
+    private val speedBuffer = ArrayDeque<SpeedSample>()
+    private val imuBuffer = ArrayDeque<ImuSample>()
+    private val fabEvents = ArrayDeque<Long>()
+
+    private var lastAccelEventMs: Long? = null
+    private var lastTurnEventMs: Long? = null
+    private var lastFabEventMs = -SafetyConfig.FAB_COOLDOWN_MS
+
+    // Cooldown slots: 0=HB, 1=HA, 2=HT, 3=Bump, 4=ABT, 5=BAT
+    private val lastEvents = LongArray(6) { -10_000L }
+
+    fun setSpeedLimitKmh(limitKmh: Int) {
+        speedLimitKmh = limitKmh.coerceAtLeast(0)
+        if (speedLimitKmh == 0) inOverSpeed = false
+    }
+
+    fun setPeakWeightingEnabled(enabled: Boolean) {
+        peakWeightingEnabled = enabled
+    }
 
     fun pause(now: Long) {
         if (pausedAt != null) return
         val dt = interval(now)
         distance += lastSpeed * dt / 1_000_000
-        if (lastSpeed > 1.0 / 3.6) moving += dt else idle += dt
+        if (lastSpeed > SafetyConfig.MOVING_SPEED_MPS) moving += dt else idle += dt
+        if (inOverSpeed) overSpeedMs += dt
+        continuousDriveMs += (now - segmentStartMs).coerceAtLeast(0L)
         lastTime = null
         pausedAt = now
     }
 
     fun resume(now: Long) {
-        pausedAt?.let { pausedDuration += now - it }
+        pausedAt?.let { paused ->
+            val restMs = (now - paused).coerceAtLeast(0L)
+            pausedDuration += restMs
+            if (restMs >= SafetyConfig.REST_RESET_MS) {
+                continuousDriveMs = 0L
+                prolongedFlagged = false
+            }
+        }
+        segmentStartMs = now
         pausedAt = null
     }
-    private val lastEvents = LongArray(4) { -10_000L }
-    private fun interval(now: Long) = (lastTime?.let { now - it } ?: 0L).coerceIn(0, 5000)
 
-    fun sample(now: Long, mps: Double?) {
+    private fun interval(now: Long) =
+        (lastTime?.let { now - it } ?: 0L).coerceIn(0, SafetyConfig.MAX_INTERVAL_MS)
+
+    private fun pruneBuffers(now: Long) {
+        val cutoff = now - SafetyConfig.BUFFER_WINDOW_MS
+        while (speedBuffer.isNotEmpty() && speedBuffer.peekFirst()!!.timeMs < cutoff) speedBuffer.removeFirst()
+        while (imuBuffer.isNotEmpty() && imuBuffer.peekFirst()!!.timeMs < cutoff) imuBuffer.removeFirst()
+        val fabCutoff = now - SafetyConfig.FAB_WINDOW_MS
+        while (fabEvents.isNotEmpty() && fabEvents.peekFirst()!! < fabCutoff) fabEvents.removeFirst()
+    }
+
+    private fun recordPeakIfNeeded(wallTimeMs: Long) {
+        if (isPeakHour(wallTimeMs, timeZone)) peakEvents++
+    }
+
+    private fun recordFabCheck(now: Long, wallTimeMs: Long) {
+        fabEvents.addLast(now)
+        val fabCutoff = now - SafetyConfig.FAB_WINDOW_MS
+        while (fabEvents.isNotEmpty() && fabEvents.peekFirst()!! < fabCutoff) fabEvents.removeFirst()
+        if (fabEvents.size >= SafetyConfig.FAB_MIN_EVENTS &&
+            now - lastFabEventMs >= SafetyConfig.FAB_COOLDOWN_MS) {
+            lastFabEventMs = now
+            frequentAccelBrake++
+            recordPeakIfNeeded(wallTimeMs)
+        }
+    }
+
+    private fun triggerBrake(now: Long, wallTimeMs: Long) {
+        if (!event(0, now)) return
+        brake++
+        recordPeakIfNeeded(wallTimeMs)
+        recordFabCheck(now, wallTimeMs)
+        val turnMs = lastTurnEventMs
+        if (turnMs != null && now - turnMs in 1..SafetyConfig.TURN_WINDOW_MS && event(5, now)) {
+            brakeAfterTurn++
+            recordPeakIfNeeded(wallTimeMs)
+        }
+    }
+
+    private fun triggerAccel(now: Long, wallTimeMs: Long) {
+        if (!event(1, now)) return
+        accel++
+        lastAccelEventMs = now
+        recordPeakIfNeeded(wallTimeMs)
+        recordFabCheck(now, wallTimeMs)
+    }
+
+    private fun checkAccelBeforeTurn(now: Long, wallTimeMs: Long) {
+        val recentAccelEvent = lastAccelEventMs?.let { now - it in 1..SafetyConfig.TURN_WINDOW_MS } == true
+        val recentSpeedAccel = speedBuffer.any { s ->
+            val age = now - s.timeMs
+            age in 1..SafetyConfig.TURN_WINDOW_MS && (s.accelMps2 ?: 0.0) >= SafetyConfig.ABT_SPEED_ACCEL_MPS2
+        }
+        if ((recentAccelEvent || recentSpeedAccel) && event(4, now)) {
+            accelBeforeTurn++
+            recordPeakIfNeeded(wallTimeMs)
+        }
+    }
+
+    private fun checkProlongedDriving(now: Long, wallTimeMs: Long) {
+        val activeDrive = if (pausedAt != null) continuousDriveMs
+        else continuousDriveMs + (now - segmentStartMs).coerceAtLeast(0L)
+        if (activeDrive > SafetyConfig.PROLONGED_DRIVE_MS && !prolongedFlagged) {
+            prolongedFlagged = true
+            prolongedDriving++
+            recordPeakIfNeeded(wallTimeMs)
+        }
+    }
+
+    fun sample(now: Long, mps: Double?, wallTimeMs: Long = wallStart + (now - start)) {
         val sampleGap = lastTime?.let { now - it } ?: 0L
         val dt = interval(now)
         distance += lastSpeed * dt / 1_000_000
-        if (lastSpeed > 1.0 / 3.6) moving += dt else idle += dt
+        if (lastSpeed > SafetyConfig.MOVING_SPEED_MPS) moving += dt else idle += dt
+        if (inOverSpeed) overSpeedMs += dt
+        checkProlongedDriving(now, wallTimeMs)
         if (mps == null) {
             lastTime = null
             return
         }
-        if (sampleGap in 1..5000 && lastSpeed > 1.0 / 3.6 && mps <= 1.0 / 3.6) stops++
-        if (sampleGap in 200..3000) {
-            motionSamples++
-            val change = (mps - lastSpeed) * 1000 / dt
-            if (change <= -3.0 && event(0, now)) brake++
-            if (change >= 3.0 && event(1, now)) accel++
+        hasSpeedSample = true
+        if (sampleGap in 1..SafetyConfig.MAX_INTERVAL_MS &&
+            lastSpeed > SafetyConfig.MOVING_SPEED_MPS && mps <= SafetyConfig.MOVING_SPEED_MPS) stops++
+        var accelMps2: Double? = null
+        if (sampleGap in SafetyConfig.MIN_SPEED_GAP_MS..SafetyConfig.MAX_SPEED_GAP_MS && dt > 0L) {
+            val change = (mps - lastSpeed) * 1000.0 / dt
+            accelMps2 = change
+            if (change <= SafetyConfig.HARSH_BRAKE_MPS2) triggerBrake(now, wallTimeMs)
+            if (change >= SafetyConfig.HARSH_ACCEL_MPS2) triggerAccel(now, wallTimeMs)
         }
+        val kmh = mps * 3.6
+        if (speedLimitKmh > 0) {
+            if (!inOverSpeed && kmh > speedLimitKmh) {
+                inOverSpeed = true
+                overSpeedCount++
+                recordPeakIfNeeded(wallTimeMs)
+            } else if (inOverSpeed && kmh <= speedLimitKmh - SafetyConfig.OSL_HYSTERESIS_KMH) {
+                inOverSpeed = false
+            }
+        }
+        speedBuffer.addLast(SpeedSample(now, mps, accelMps2))
+        pruneBuffers(now)
         lastTime = now
         lastSpeed = mps
-        peak = maxOf(peak, mps * 3.6)
+        peak = maxOf(peak, kmh)
         count++
     }
 
     private fun event(index: Int, now: Long): Boolean {
-        if (now - lastEvents[index] < 3000) return false
+        if (now - lastEvents[index] < SafetyConfig.EVENT_COOLDOWN_MS) return false
         lastEvents[index] = now
         return true
     }
 
+    /** Processes full 3-axis car-sensor accelerometer or gyroscope readings. */
+    fun inertial(now: Long, x: Double, y: Double, z: Double, gyro: Boolean,
+                 wallTimeMs: Long = wallStart + (now - start)) {
+        if (!x.isFinite() || !y.isFinite() || !z.isFinite()) return
+        if (gyro) {
+            hasGyroSample = true
+            val yawRateMag = sqrt(x * x + y * y + z * z)
+            imuBuffer.addLast(ImuSample(now, x, y, z, true, yawRateMag))
+            pruneBuffers(now)
+            if (yawRateMag >= SafetyConfig.HARSH_TURN_RAD_S &&
+                lastSpeed > SafetyConfig.HARSH_TURN_MIN_SPEED_MPS) {
+                if (event(2, now)) {
+                    corner++
+                    recordPeakIfNeeded(wallTimeMs)
+                    checkAccelBeforeTurn(now, wallTimeMs)
+                }
+                lastTurnEventMs = now
+            }
+        } else {
+            hasAccelSample = true
+            val rawMag = sqrt(x * x + y * y + z * z)
+            if (!gravityReady) {
+                val scale = if (rawMag > 0.1) 9.81 / rawMag else 1.0
+                gx = x * scale
+                gy = y * scale
+                gz = z * scale
+                gravityReady = true
+            }
+            val gMag = sqrt(gx * gx + gy * gy + gz * gz)
+            val lx = x - gx
+            val ly = y - gy
+            val lz = z - gz
+            val dynSq = lx * lx + ly * ly + lz * lz
+            val proj = if (gMag > 0.1) (lx * gx + ly * gy + lz * gz) / gMag else 0.0
+            val horizMag = sqrt((dynSq - proj * proj).coerceAtLeast(0.0))
+
+            // Update rolling gravity baseline after evaluating current sample against prior baseline.
+            val a = SafetyConfig.GRAVITY_ALPHA
+            gx = a * gx + (1.0 - a) * x
+            gy = a * gy + (1.0 - a) * y
+            gz = a * gz + (1.0 - a) * z
+
+            imuBuffer.addLast(ImuSample(now, x, y, z, false, horizMag))
+            pruneBuffers(now)
+
+            if (abs(rawMag - gMag) >= SafetyConfig.BUMP_ACCEL_MPS2 && event(3, now)) {
+                bump++
+                recordPeakIfNeeded(wallTimeMs)
+            }
+            // Orientation-safe surge corroboration using recent speed trend sign (never guesses axis sign).
+            if (horizMag >= SafetyConfig.ACCEL_SURGE_MPS2 &&
+                lastSpeed > SafetyConfig.HARSH_TURN_MIN_SPEED_MPS) {
+                val recentTrend = speedBuffer.lastOrNull { now - it.timeMs <= SafetyConfig.MAX_SPEED_GAP_MS && it.accelMps2 != null }?.accelMps2
+                if (recentTrend != null) {
+                    if (recentTrend <= -SafetyConfig.ACCEL_TREND_CONFIRM_MPS2) triggerBrake(now, wallTimeMs)
+                    else if (recentTrend >= SafetyConfig.ACCEL_TREND_CONFIRM_MPS2) triggerAccel(now, wallTimeMs)
+                }
+            }
+        }
+    }
+
+    /** Convenience overload for legacy magnitude-only callers. */
     fun inertial(now: Long, magnitude: Double, gyro: Boolean) {
-        motionSamples++
-        if (gyro && magnitude >= 0.55 && event(2, now)) corner++
-        if (!gyro && abs(magnitude - 9.81) >= 4.0 && event(3, now)) bump++
+        if (gyro) inertial(now, 0.0, 0.0, magnitude, true)
+        else inertial(now, 0.0, 0.0, magnitude, false)
     }
 
     fun snapshot(now: Long, end: Long, finish: Boolean = false): Trip {
         val dt = if (finish) interval(now) else 0L
         val km = distance + lastSpeed * dt / 1_000_000
         val duration = (previous?.durationMs ?: 0L) + ((pausedAt ?: now) - start - pausedDuration).coerceAtLeast(0)
-        val movingTotal = moving + if (lastSpeed > 1.0 / 3.6) dt else 0
-        val idleTotal = idle + if (lastSpeed <= 1.0 / 3.6) dt else 0
-        return Trip(id, driver.id, driver.name, wallStart, end, duration, movingTotal, idleTotal,
-            km, if (duration > 0) km * 3_600_000 / duration else 0.0,
-            if (movingTotal > 0) km * 3_600_000 / movingTotal else 0.0, peak, stops, brake, accel,
-            if (motionSamples > 0) smoothness(brake, accel, corner, bump) else null,
-            count, corner, bump)
+        val movingTotal = moving + if (lastSpeed > SafetyConfig.MOVING_SPEED_MPS) dt else 0
+        val idleTotal = idle + if (lastSpeed <= SafetyConfig.MOVING_SPEED_MPS) dt else 0
+        val overSpeedTotal = overSpeedMs + if (inOverSpeed) dt else 0L
+        val score = safetyScore(
+            distanceKm = km,
+            brake = brake,
+            accel = accel,
+            turn = corner,
+            bump = bump,
+            accelBeforeTurn = accelBeforeTurn,
+            brakeAfterTurn = brakeAfterTurn,
+            overSpeedCount = overSpeedCount,
+            overSpeedMs = overSpeedTotal,
+            frequentAccelBrake = frequentAccelBrake,
+            peakHoursEventCount = peakEvents,
+            peakWeightingEnabled = peakWeightingEnabled
+        )
+        return Trip(
+            id = id,
+            driverId = driver.id,
+            driverName = driver.name,
+            startTimeMs = wallStart,
+            endTimeMs = end,
+            durationMs = duration,
+            movingTimeMs = movingTotal,
+            idleTimeMs = idleTotal,
+            distanceKm = km,
+            avgSpeedKmh = if (duration > 0) km * 3_600_000 / duration else 0.0,
+            movingAvgSpeedKmh = if (movingTotal > 0) km * 3_600_000 / movingTotal else 0.0,
+            maxSpeedKmh = peak,
+            stopsCount = stops,
+            harshBrakeCount = brake,
+            rapidAccelCount = accel,
+            smoothnessScore = score,
+            sampleCount = count,
+            sharpCornerCount = corner,
+            bumpCount = bump,
+            accelBeforeTurnCount = accelBeforeTurn,
+            brakeAfterTurnCount = brakeAfterTurn,
+            overSpeedCount = overSpeedCount,
+            overSpeedMs = overSpeedTotal,
+            frequentAccelBrakeCount = frequentAccelBrake,
+            prolongedDrivingCount = prolongedDriving,
+            peakHoursEventCount = peakEvents,
+            carImuAvailable = carImuAvailable
+        )
     }
+
+    internal fun hasValidSpeed(): Boolean = hasSpeedSample
 }
 
 internal const val AUTO_START_SPEED_MPS = 15.0 / 3.6
@@ -119,6 +493,8 @@ object TripEngine {
     private var stationarySince: Long? = null
     private var autoPauseDelayMs = 120_000L
     private var autoStartEnabled = false
+    private var speedLimitKmh = SafetyConfig.DEFAULT_SPEED_LIMIT_KMH
+    private var peakWeightingEnabled = true
     private var appContext: Context? = null
     private var lastCheckpoint: Long? = null
     val autoPaused get() = active && parked && !manualPause
@@ -149,9 +525,17 @@ object TripEngine {
     val tripDriver get() = meter?.driver ?: DriverRepository.active
     private val freshSpeed get() = reading?.takeIf { SystemClock.elapsedRealtime() - received <= 5000 }
     val liveSpeedKmh get() = freshSpeed?.times(3.6)
-    val motionText get() = freshSpeed?.let { if (it > 1.0 / 3.6) "Moving" else "Stationary" } ?: "Motion unknown"
+    val motionText get() = freshSpeed?.let { if (it > SafetyConfig.MOVING_SPEED_MPS) "Moving" else "Stationary" } ?: "Motion unknown"
     val speedText get() = freshSpeed?.let { String.format(Locale.US, "%.1f km/h", it * 3.6) }
         ?: if (reading != null) "Speed unavailable" else status
+    val isOverSpeedActive get() = meter?.inOverSpeed == true
+    val isProlongedDrivingActive get() = meter?.isProlongedDriving == true
+    val activeAlertBadge: String?
+        get() = listOfNotNull(
+            if (isOverSpeedActive) "OSL" else null,
+            if (isProlongedDrivingActive) "PD 3h+" else null
+        ).joinToString(" · ").takeIf { it.isNotEmpty() }
+    val carImuActive get() = meter?.carImuAvailable == true
 
     fun startTrip(context: Context, resumePrevious: Boolean = false) {
         if (!canStart) return
@@ -161,8 +545,9 @@ object TripEngine {
         val wall = System.currentTimeMillis()
         manualPause = false
         completed = null
-        meter = TripMeter(now, previous?.startTimeMs ?: wall, driver, previous)
-        if (parked) meter?.pause(now) else freshSpeed?.let { meter?.sample(now, it) }
+        meter = TripMeter(now, previous?.startTimeMs ?: wall, driver, previous,
+            speedLimitKmh = speedLimitKmh, peakWeightingEnabled = peakWeightingEnabled)
+        if (parked) meter?.pause(now) else freshSpeed?.let { meter?.sample(now, it, wall) }
         saveFailed = false
         checkpoint(now, force = true)
         TripNotification.start(context)
@@ -205,10 +590,20 @@ object TripEngine {
         autoStartEnabled = enabled
     }
 
+    fun setSpeedLimitKmh(limitKmh: Int) {
+        speedLimitKmh = limitKmh.coerceAtLeast(0)
+        meter?.setSpeedLimitKmh(speedLimitKmh)
+    }
+
+    fun setPeakWeightingEnabled(enabled: Boolean) {
+        peakWeightingEnabled = enabled
+        meter?.setPeakWeightingEnabled(enabled)
+    }
+
     private fun speed(now: Long, mps: Double) {
         val previousSpeed = reading
-        if (mps > 1.0 / 3.6 || now - received > 5000 || reading == null) stationarySince = null
-        if (mps <= 1.0 / 3.6 && stationarySince == null) stationarySince = now
+        if (mps > SafetyConfig.MOVING_SPEED_MPS || now - received > 5000 || reading == null) stationarySince = null
+        if (mps <= SafetyConfig.MOVING_SPEED_MPS && stationarySince == null) stationarySince = now
         reading = mps
         received = now
         var autoStarted = false
@@ -224,7 +619,7 @@ object TripEngine {
             parked = stationary
             applyPause(now)
         }
-        if (!autoStarted && state == State.RECORDING) meter?.sample(now, mps)
+        if (!autoStarted && state == State.RECORDING) meter?.sample(now, mps, System.currentTimeMillis())
         checkpoint(now)
     }
 
@@ -239,6 +634,7 @@ object TripEngine {
                 saveFailed = !it
             }
             TripNotification.stop()
+            FleetManager.publishCompleted(result)
             appContext?.let { GvTripWidgetProvider.refresh(it) }
         }
         reading = null
@@ -259,7 +655,7 @@ object TripEngine {
         val info = hardware.carInfo
         val sensors = hardware.carSensors
         val executor = context.mainExecutor
-        val rate = CarSensors.UPDATE_RATE_UI
+        val rate = CarSensors.UPDATE_RATE_NORMAL
         val speedListener = OnCarDataAvailableListener<Speed> {
             if (generation != carGeneration || !VehicleConnection.connected) return@OnCarDataAvailableListener
             val raw = it.rawSpeedMetersPerSecond
@@ -273,7 +669,7 @@ object TripEngine {
                 status = if (raw.status == CarValue.STATUS_UNIMPLEMENTED &&
                     display.status == CarValue.STATUS_UNIMPLEMENTED) "Vehicle speed unsupported"
                     else "Vehicle speed unavailable"
-                meter?.sample(now, null)
+                meter?.sample(now, null, System.currentTimeMillis())
                 checkpoint(now, force = true)
             }
         }
@@ -289,11 +685,17 @@ object TripEngine {
     }
 
     private fun inertial(value: CarValue<List<Float>>, gyro: Boolean) {
-        if (state != State.RECORDING || !VehicleConnection.connected || value.status != CarValue.STATUS_SUCCESS || freshSpeed?.let { it > 1 } != true) return
+        if (state != State.RECORDING || !VehicleConnection.connected || value.status != CarValue.STATUS_SUCCESS) return
         val axes = value.value ?: return
         if (axes.size < 3 || axes.take(3).any { !it.isFinite() }) return
-        val magnitude = sqrt(axes.take(3).sumOf { it.toDouble() * it })
-        meter?.inertial(SystemClock.elapsedRealtime(), magnitude, gyro)
+        meter?.inertial(
+            SystemClock.elapsedRealtime(),
+            axes[0].toDouble(),
+            axes[1].toDouble(),
+            axes[2].toDouble(),
+            gyro,
+            System.currentTimeMillis()
+        )
     }
 
     private fun register(add: () -> Unit, remove: () -> Unit) {
@@ -316,7 +718,7 @@ object TripEngine {
         stationarySince = null
         status = "Waiting for vehicle speed"
         val now = SystemClock.elapsedRealtime()
-        meter?.sample(now, null)
+        meter?.sample(now, null, System.currentTimeMillis())
         checkpoint(now, force = true)
     }
 }

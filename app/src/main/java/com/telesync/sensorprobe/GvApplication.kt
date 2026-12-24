@@ -23,8 +23,11 @@ class GvApplication : Application() {
         VehicleConnection.initialize(this)
         TripEngine.setAutoPauseDelayMs(GvSettings.autoPauseSeconds(this) * 1000L)
         TripEngine.setAutoStartEnabled(GvSettings.autoStart(this))
+        TripEngine.setSpeedLimitKmh(GvSettings.speedLimitKmh(this))
+        TripEngine.setPeakWeightingEnabled(GvSettings.peakWeighting(this))
         DriverPrompt.setEnabled(GvSettings.promptDriver(this))
         GvTheme.select(GvSettings.accentTheme(this))
+        FleetManager.initialize(this)
         DynamicColors.applyToActivitiesIfAvailable(this,
             com.google.android.material.color.DynamicColorsOptions.Builder()
                 .setPrecondition { activity, _ -> GvSettings.matchPhone(activity) }.build())
@@ -62,6 +65,19 @@ object GvSettings {
         val selected = GvTheme.select(name)
         prefs(context).edit().putString("accent_theme", selected.name).apply()
         GvTripWidgetProvider.refresh(context)
+    }
+    fun speedLimitKmh(context: Context): Int =
+        prefs(context).getInt("speed_limit_kmh", SafetyConfig.DEFAULT_SPEED_LIMIT_KMH)
+            .takeIf { it in SafetyConfig.speedLimitOptions } ?: SafetyConfig.DEFAULT_SPEED_LIMIT_KMH
+    fun setSpeedLimitKmh(context: Context, limitKmh: Int) {
+        val value = limitKmh.takeIf { it in SafetyConfig.speedLimitOptions } ?: SafetyConfig.DEFAULT_SPEED_LIMIT_KMH
+        prefs(context).edit().putInt("speed_limit_kmh", value).apply()
+        TripEngine.setSpeedLimitKmh(value)
+    }
+    fun peakWeighting(context: Context): Boolean = prefs(context).getBoolean("peak_weighting", true)
+    fun setPeakWeighting(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean("peak_weighting", enabled).apply()
+        TripEngine.setPeakWeightingEnabled(enabled)
     }
 }
 
@@ -108,8 +124,10 @@ object TripNotification {
         val phoneView = PendingIntent.getActivity(context, 80, Intent(context, MainActivity::class.java), flags)
         val stop = PendingIntent.getBroadcast(context, 81, Intent(context, StopTripReceiver::class.java).setAction(STOP), flags)
         val title = if (TripEngine.state == TripEngine.State.PAUSED) "GV-Connect · Paused" else "GV-Connect · Recording"
+        val alert = TripEngine.activeAlertBadge
         val details = String.format(Locale.US, "%s · %s · %.2f km",
-            elapsed(trip.durationMs), TripEngine.speedText, trip.distanceKm)
+            elapsed(trip.durationMs), TripEngine.speedText, trip.distanceKm) +
+            (alert?.let { " · $it" }.orEmpty())
         val icon = R.drawable.ic_launcher_monochrome
         val builder = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(icon).setContentTitle(title).setContentText(details).setOngoing(true)

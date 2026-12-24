@@ -16,8 +16,15 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 
-internal fun filterTrips(trips: List<Trip>, driverId: String?, since: Long?) = trips.filter {
-    (driverId == null || it.driverId == driverId) && (since == null || it.startTimeMs >= since)
+internal fun filterTrips(
+    trips: List<Trip>,
+    driverId: String?,
+    since: Long?,
+    excludeShort: Boolean = false
+) = trips.filter {
+    (driverId == null || it.driverId == driverId) &&
+        (since == null || it.startTimeMs >= since) &&
+        (!excludeShort || it.distanceKm >= SafetyConfig.SHORT_TRIP_FILTER_KM)
 }
 
 internal fun Trip.day() = Instant.ofEpochMilli(startTimeMs).atZone(ZoneId.systemDefault()).toLocalDate()
@@ -41,37 +48,63 @@ internal data class Report(val trips: List<Trip>) {
     val average = if (duration > 0) distance * 3_600_000 / duration else 0.0
     val peak = trips.maxOfOrNull { it.maxSpeedKmh } ?: 0.0
     val smoothness = trips.mapNotNull { it.smoothnessScore }.average().takeIf { it.isFinite() }
+    val band = safetyBand(smoothness?.toInt())
+    val hb = trips.sumOf { it.harshBrakeCount }
+    val ha = trips.sumOf { it.rapidAccelCount }
+    val ht = trips.sumOf { it.sharpCornerCount }
+    val abt = trips.sumOf { it.accelBeforeTurnCount }
+    val bat = trips.sumOf { it.brakeAfterTurnCount }
+    val oslCount = trips.sumOf { it.overSpeedCount }
+    val oslMs = trips.sumOf { it.overSpeedMs }
+    val fab = trips.sumOf { it.frequentAccelBrakeCount }
+    val pd = trips.sumOf { it.prolongedDrivingCount }
+    val peakEvents = trips.sumOf { it.peakHoursEventCount }
+    val totalEvents = hb + ha + ht + abt + bat + oslCount + fab + trips.sumOf { it.bumpCount } + pd
     val time get() = "${duration / 3600000}h ${duration / 60000 % 60}m"
 }
 
 internal fun csvReport(context: Context, trips: List<Trip>): File {
     val directory = File(context.cacheDir, "reports").apply { mkdirs() }
     val file = File.createTempFile("GV-Connect-", ".csv", directory)
+    file.writeText(formatCsv(trips))
+    return file
+}
+
+internal fun formatCsv(trips: List<Trip>): String {
     fun csv(value: String): String {
         val safe = if (value.trimStart().firstOrNull() in listOf('=', '+', '-', '@', '\t', '\r')) "'$value" else value
         return "\"${safe.replace("\"", "\"\"")}\""
     }
-    file.bufferedWriter().use { out ->
-        out.appendLine("Trip ID,Driver ID,Driver,Start UTC,End UTC,Duration (ms),Moving (ms),Idle (ms),Distance (km),Average (km/h),Moving average (km/h),Peak (km/h),Stops,Harsh brakes,Rapid accelerations,Sharp corners,Bumps,Smoothness")
+    return buildString {
+        appendLine("Trip ID,Driver ID,Driver,Start UTC,End UTC,Duration (ms),Moving (ms),Idle (ms),Distance (km),Average (km/h),Moving average (km/h),Peak (km/h),Stops,Harsh brakes,Rapid accelerations,Sharp corners,Bumps,Smoothness,ABT (Accel before turn),BAT (Brake after turn),OSL count,OSL duration (ms),FAB count,PD count,Peak hour events,Car IMU,Rating band")
         trips.forEach { t ->
-            out.appendLine(listOf(csv(t.id), csv(t.driverId), csv(t.driverName),
+            appendLine(listOf(csv(t.id), csv(t.driverId), csv(t.driverName),
                 Instant.ofEpochMilli(t.startTimeMs), Instant.ofEpochMilli(t.endTimeMs),
                 t.durationMs, t.movingTimeMs, t.idleTimeMs, t.distanceKm, t.avgSpeedKmh,
                 t.movingAvgSpeedKmh, t.maxSpeedKmh, t.stopsCount, t.harshBrakeCount,
-                t.rapidAccelCount, t.sharpCornerCount, t.bumpCount, t.smoothnessScore ?: "").joinToString(","))
+                t.rapidAccelCount, t.sharpCornerCount, t.bumpCount, t.smoothnessScore ?: "",
+                t.accelBeforeTurnCount, t.brakeAfterTurnCount, t.overSpeedCount, t.overSpeedMs,
+                t.frequentAccelBrakeCount, t.prolongedDrivingCount, t.peakHoursEventCount,
+                t.carImuAvailable, csv(safetyBand(t.smoothnessScore))).joinToString(","))
         }
     }
-    return file
 }
 
-internal class ReportChart(context: Context, private val values: List<Double>,
-                           private val labels: List<String>, private val mode: Mode) : View(context) {
+internal class ReportChart(
+    context: Context,
+    private val values: List<Double>,
+    private val labels: List<String>,
+    private val mode: Mode,
+    primaryColor: Int? = null,
+    trackColor: Int? = null,
+    tooltipTextColor: Int? = null
+) : View(context) {
     enum class Mode { BARS, RATIO, TREND }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val density = resources.displayMetrics.density
-    private val primary = MaterialColors.getColor(this, com.google.android.material.R.attr.colorPrimary)
-    private val track = MaterialColors.getColor(this, com.google.android.material.R.attr.colorSecondaryContainer)
-    private val tooltipText = MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSecondaryContainer)
+    private val primary = primaryColor ?: MaterialColors.getColor(this, com.google.android.material.R.attr.colorPrimary)
+    private val track = trackColor ?: MaterialColors.getColor(this, com.google.android.material.R.attr.colorSecondaryContainer)
+    private val tooltipText = tooltipTextColor ?: MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSecondaryContainer)
     private val max = when (mode) {
         Mode.TREND -> 100.0
         Mode.RATIO -> 1.0

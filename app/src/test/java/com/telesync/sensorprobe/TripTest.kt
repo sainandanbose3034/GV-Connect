@@ -80,9 +80,261 @@ class TripTest {
         assertEquals(1, trip.rapidAccelCount)
         assertEquals(1, trip.sharpCornerCount)
         assertEquals(1, trip.bumpCount)
-        assertEquals(79, trip.smoothnessScore)
+        assertTrue(trip.carImuAvailable)
+        // Trip is < 2 km so safety score is N/A (null) while raw counts stay recorded.
+        assertNull(trip.smoothnessScore)
         assertEquals(0, smoothness(500, 500, 500, 500))
         assertNull(TripMeter(0, 0, driver).snapshot(1000, 1000).smoothnessScore)
+    }
+
+    @Test fun threeAxisImuHandlesTiltedGravityAndDetectsEvents() {
+        val meter = TripMeter(0, 100, driver)
+        meter.sample(0, 10.0)
+        meter.sample(1000, 12.0) // positive speed trend (+2.0 m/s^2)
+        // Tilted mounting where gravity rests on Y instead of Z.
+        meter.inertial(1000, 0.0, 9.81, 0.0, gyro = false)
+        // Large horizontal surge along X corroborates rising speed trend -> HA.
+        meter.inertial(1200, 4.5, 9.81, 0.0, gyro = false)
+        // Vertical bump spike along Y (gravity axis).
+        meter.inertial(1500, 0.0, 15.0, 0.0, gyro = false)
+        // 3-axis gyro turn above threshold while moving > 10 km/h -> HT.
+        meter.inertial(2000, 0.3, 0.4, 0.5, gyro = true) // mag ~0.707 >= 0.55
+        val trip = meter.snapshot(2500, 2600, true)
+        assertEquals(1, trip.rapidAccelCount)
+        assertEquals(1, trip.bumpCount)
+        assertEquals(1, trip.sharpCornerCount)
+        assertTrue(trip.carImuAvailable)
+    }
+
+    @Test fun compoundEventsDetectAbtAndBatOnlyWithinWindow() {
+        // Positive case: HA -> HT (2s later) -> HB (2s later)
+        val positive = TripMeter(0, 100, driver)
+        positive.sample(0, 5.0)
+        positive.sample(1000, 9.0) // HA (+4 m/s^2) at t=1000
+        positive.inertial(3000, 0.0, 0.0, 0.8, gyro = true) // HT at t=3000 (2s after HA) -> ABT!
+        positive.sample(4000, 9.0)
+        positive.sample(5000, 5.0) // HB (-4 m/s^2) at t=5000 (2s after HT) -> BAT!
+        val posTrip = positive.snapshot(5500, 5600, true)
+        assertEquals(1, posTrip.accelBeforeTurnCount)
+        assertEquals(1, posTrip.brakeAfterTurnCount)
+
+        // Negative case: HA 6s before HT, HB 6s after HT (outside 4s window)
+        val negative = TripMeter(0, 100, driver)
+        negative.sample(0, 5.0)
+        negative.sample(1000, 9.0) // HA at t=1000
+        negative.sample(5000, 9.0)
+        negative.inertial(7000, 0.0, 0.0, 0.8, gyro = true) // HT at t=7000 (6s after HA)
+        negative.sample(11000, 9.0)
+        negative.sample(13000, 9.0)
+        negative.sample(13500, 6.0) // HB at t=13500 (6.5s after HT)
+        val negTrip = negative.snapshot(14000, 14100, true)
+        assertEquals(0, negTrip.accelBeforeTurnCount)
+        assertEquals(0, negTrip.brakeAfterTurnCount)
+    }
+
+    @Test fun overspeedUsesHysteresisAndAccumulatesDuration() {
+        val meter = TripMeter(0, 100, driver, speedLimitKmh = 80)
+        val kmh85 = 85.0 / 3.6
+        val kmh78 = 78.0 / 3.6 // still inside 4 km/h hysteresis band (80 - 4 = 76)
+        val kmh75 = 75.0 / 3.6 // drops below 76 -> re-arms!
+        meter.sample(0, kmh85)      // episode #1 starts
+        meter.sample(2000, kmh78)   // +2000 ms, still in episode #1
+        meter.sample(4000, kmh85)   // +2000 ms, still episode #1 (no double count)
+        meter.sample(6000, kmh75)   // +2000 ms, re-arms
+        meter.sample(8000, kmh85)   // episode #2 starts
+        val trip = meter.snapshot(10000, 10100, true) // +2000 ms
+        assertEquals(2, trip.overSpeedCount)
+        assertEquals(8000L, trip.overSpeedMs)
+    }
+
+    @Test fun frequentAccelBrakeDetectsRollingClusterWithCooldown() {
+        val meter = TripMeter(0, 100, driver)
+        meter.sample(0, 5.0)
+        meter.sample(1000, 9.0)   // HA #1
+        meter.sample(2000, 9.0)
+        meter.sample(5000, 9.0)
+        meter.sample(6000, 5.0)   // HB #2
+        meter.sample(9000, 5.0)
+        meter.sample(10000, 9.0)  // HA #3 -> FAB #1!
+        meter.sample(13000, 9.0)
+        meter.sample(14000, 5.0)  // HB #4 within cooldown -> still FAB #1
+        val trip = meter.snapshot(15000, 15100, true)
+        assertEquals(1, trip.frequentAccelBrakeCount)
+    }
+
+    @Test fun prolongedDrivingTriggersAfterThreeHoursAndResetsAfterRest() {
+        val meter = TripMeter(0, 100, driver)
+        val hour = 3_600_000L
+        meter.sample(0, 10.0)
+        meter.sample(2 * hour, 10.0)
+        // Short 5-minute pause does NOT reset continuous driving timer.
+        meter.pause(2 * hour)
+        meter.resume(2 * hour + 5 * 60_000L)
+        meter.sample(3 * hour + 6 * 60_000L, 10.0) // > 3h continuous driving -> PD #1
+        assertEquals(1, meter.snapshot(3 * hour + 6 * 60_000L, 999).prolongedDrivingCount)
+        assertTrue(meter.isProlongedDriving)
+
+        // Long 15-minute rest break resets the PD timer and flag.
+        meter.pause(3 * hour + 6 * 60_000L)
+        meter.resume(3 * hour + 21 * 60_000L)
+        assertFalse(meter.isProlongedDriving)
+        meter.sample(6 * hour + 22 * 60_000L, 10.0) // another > 3h -> PD #2
+        assertEquals(2, meter.snapshot(6 * hour + 22 * 60_000L, 999).prolongedDrivingCount)
+    }
+
+    @Test fun safetyScoreEligibilityPeakWeightingAndBandsWork() {
+        assertNull(safetyScore(1.9, 0, 0, 0, 0, 0, 0, 0, 0L, 0, 0, true))
+        val leisure = safetyScore(10.0, 2, 0, 1, 0, 0, 0, 0, 0L, 0, 0, true)
+        val peak = safetyScore(10.0, 2, 0, 1, 0, 0, 0, 0, 0L, 0, 3, true)
+        val unweighted = safetyScore(10.0, 2, 0, 1, 0, 0, 0, 0, 0L, 0, 3, false)
+        assertEquals(79, leisure)
+        assertEquals(74, peak)
+        assertEquals(leisure, unweighted)
+        assertEquals("Excellent", safetyBand(85))
+        assertEquals("Good", safetyBand(68))
+        assertEquals("Fair", safetyBand(50))
+        assertEquals("Needs Focus", safetyBand(49))
+        assertEquals("N/A", safetyBand(null))
+
+        val utc = java.time.ZoneId.of("UTC")
+        val peakMs = java.time.ZonedDateTime.of(2026, 1, 1, 9, 30, 0, 0, utc).toInstant().toEpochMilli()
+        val leisureMs = java.time.ZonedDateTime.of(2026, 1, 1, 14, 0, 0, 0, utc).toInstant().toEpochMilli()
+        assertTrue(isPeakHour(peakMs, utc))
+        assertFalse(isPeakHour(leisureMs, utc))
+    }
+
+    @Test fun speedOnlyFallbackAndShortTripFilterAndCsvExport() {
+        val meter = TripMeter(0, 100, driver)
+        meter.sample(0, 10.0)
+        meter.sample(5000, 10.0)
+        val speedOnly = meter.snapshot(5000, 5100, true)
+        assertFalse(speedOnly.carImuAvailable)
+        assertNull(speedOnly.smoothnessScore)
+
+        val shortTrip = speedOnly.copy(id = "short", distanceKm = 0.8)
+        val longTrip = speedOnly.copy(
+            id = "long", distanceKm = 5.0, smoothnessScore = 90,
+            accelBeforeTurnCount = 1, brakeAfterTurnCount = 2,
+            overSpeedCount = 3, overSpeedMs = 12_000L,
+            frequentAccelBrakeCount = 1, prolongedDrivingCount = 1,
+            peakHoursEventCount = 4, carImuAvailable = true
+        )
+        assertEquals(listOf(shortTrip, longTrip), filterTrips(listOf(shortTrip, longTrip), null, null, false))
+        assertEquals(listOf(longTrip), filterTrips(listOf(shortTrip, longTrip), null, null, true))
+
+        val csv = formatCsv(listOf(longTrip))
+        val lines = csv.trim().lines()
+        assertTrue(lines[0].contains("ABT (Accel before turn)"))
+        assertTrue(lines[0].contains("Rating band"))
+        assertTrue(lines[1].contains("\"Excellent\""))
+        assertTrue(lines[1].contains(",1,2,3,12000,1,1,4,true,\"Excellent\""))
+    }
+
+    @Test fun fleetSnapshotRoundTripsOmitsPrivateFieldsAndEncryptsWithCode() {
+        val meter = TripMeter(0, 1000L, driver, speedLimitKmh = 80)
+        meter.sample(0, 25.0) // 90 km/h -> OSL
+        meter.sample(5000, 25.0)
+        meter.inertial(2000, 0.0, 0.0, 16.0, gyro = false)
+        val trip = meter.snapshot(5000, 6000L, true).copy(distanceKm = 3.5, smoothnessScore = 82)
+        val snap = FleetSnapshot.fromTrip(
+            deviceId = "dev-1",
+            deviceName = "Brother Phone",
+            trip = trip,
+            driverName = "Alex",
+            stateLabel = "RECORDING",
+            activeAlerts = listOf("OSL"),
+            completed = false,
+            nowWallMs = 6500L
+        )
+        val json = FleetJson.encode(snap)
+        // Explicitly verify skipped fields are NOT present in the fleet wire payload.
+        assertFalse(json.has("liveSpeedKmh"))
+        assertFalse(json.has("carImuAvailable"))
+        assertFalse(json.has("latitude"))
+        assertFalse(json.has("longitude"))
+
+        val decoded = FleetJson.decode(json)
+        assertEquals(snap, decoded)
+        assertEquals("Good", decoded.ratingBand)
+        assertEquals(listOf("OSL"), decoded.activeAlerts)
+
+        val code = "GV482K"
+        val encrypted = FleetCrypto.encrypt(json.toString(), code)
+        val ok = FleetCrypto.decrypt(encrypted, encrypted.size, code)
+        assertEquals(json.toString(), ok)
+        assertNull(FleetCrypto.decrypt(encrypted, encrypted.size, "WRONG9"))
+        // Tampering with ciphertext must fail GCM authentication.
+        val tampered = encrypted.copyOf()
+        tampered[tampered.lastIndex] = (tampered.last().toInt() xor 0xFF).toByte()
+        assertNull(FleetCrypto.decrypt(tampered, tampered.size, code))
+
+        // Completed trip upsert deduplicates by tripId.
+        val list = org.json.JSONArray()
+        assertTrue(FleetStoreLogic.upsertCompletedTrip(list, snap.copy(completed = true)))
+        assertTrue(FleetStoreLogic.upsertCompletedTrip(list, snap.copy(completed = true, distanceKm = 4.2)))
+        assertEquals(1, list.length())
+        assertEquals(4.2, FleetJson.decode(list.getJSONObject(0)).distanceKm, 1e-9)
+
+        // On-demand request packet round-trips and is distinguished from snapshots.
+        assertFalse(FleetJson.isRequest(json))
+        val reqJson = FleetJson.encodeRequest("brother-phone", 9999L)
+        assertTrue(FleetJson.isRequest(reqJson))
+        val encReq = FleetCrypto.encrypt(reqJson.toString(), code)
+        val decReq = JSONObject(FleetCrypto.decrypt(encReq, encReq.size, code)!!)
+        assertTrue(FleetJson.isRequest(decReq))
+        assertEquals("brother-phone", decReq.getString("deviceId"))
+    }
+
+    @Test fun mqttCodecAndTopicHashingWorkWithoutLeakingFleetCode() {
+        val code = "GV482K"
+        val prefix = FleetCrypto.topicPrefix(code)
+        assertTrue(prefix.startsWith("gvcf/v1/"))
+        assertFalse(prefix.contains(code))
+        assertEquals(prefix, FleetCrypto.topicPrefix("gv-482k"))
+
+        // Variable-length encoding round-trip (small + multi-byte).
+        for (len in listOf(0, 42, 127, 128, 512, 16384)) {
+            val encoded = MqttCodec.encodeRemainingLength(len)
+            assertEquals(len, MqttCodec.readRemainingLength(java.io.ByteArrayInputStream(encoded)))
+        }
+
+        // CONNECT / SUBSCRIBE / PUBLISH framing checks.
+        val connect = MqttCodec.buildConnect("gv-test", keepAliveSec = 60)
+        assertEquals(0x10, connect[0].toInt() and 0xFF)
+        val sub = MqttCodec.buildSubscribe(1, "$prefix/#")
+        assertEquals(0x82, sub[0].toInt() and 0xFF)
+
+        val payload = "opaque-ciphertext".toByteArray(Charsets.UTF_8)
+        val pub = MqttCodec.buildPublish("$prefix/live/dev1", payload, retain = true)
+        assertEquals(0x31, pub[0].toInt() and 0xFF)
+        val pubStream = java.io.ByteArrayInputStream(pub)
+        val header = pubStream.read()
+        val remLen = MqttCodec.readRemainingLength(pubStream)
+        val body = MqttCodec.readFully(pubStream, remLen)
+        val parsed = MqttCodec.readPublish(header, body)!!
+        assertEquals("$prefix/live/dev1", parsed.first)
+        assertArrayEquals(payload, parsed.second)
+
+        assertEquals("broker.emqx.io" to 8883, MqttTlsFleetTransport.parseBroker("mqtts://broker.emqx.io:8883"))
+        assertEquals("my.broker.local" to 8884, MqttTlsFleetTransport.parseBroker("my.broker.local:8884"))
+    }
+
+    @Test fun decodesLegacyTripJsonWithoutNewSafetyFields() {
+        val legacyJson = JSONObject("""{"id":"old-1","driverId":"a","driverName":"Alex",
+            "startTimeMs":100,"endTimeMs":200,"durationMs":100,"movingTimeMs":80,"idleTimeMs":20,
+            "distanceKm":3.2,"avgSpeedKmh":30.0,"movingAvgSpeedKmh":35.0,"maxSpeedKmh":50.0,
+            "stopsCount":1,"harshBrakeCount":2,"rapidAccelCount":1,"smoothnessScore":78,
+            "sampleCount":10,"sharpCornerCount":1,"bumpCount":0}""")
+        val decoded = TripJson.decode(legacyJson, 0)
+        assertEquals("old-1", decoded.id)
+        assertEquals(0, decoded.accelBeforeTurnCount)
+        assertEquals(0, decoded.brakeAfterTurnCount)
+        assertEquals(0, decoded.overSpeedCount)
+        assertEquals(0L, decoded.overSpeedMs)
+        assertEquals(0, decoded.frequentAccelBrakeCount)
+        assertEquals(0, decoded.prolongedDrivingCount)
+        assertEquals(0, decoded.peakHoursEventCount)
+        assertFalse(decoded.carImuAvailable)
     }
 
     @Test fun vehicleTripRoundTripsThroughJsonFile() {

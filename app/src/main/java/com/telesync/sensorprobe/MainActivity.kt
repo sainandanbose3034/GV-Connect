@@ -31,15 +31,19 @@ import com.google.android.material.chip.ChipGroup
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
-import com.google.android.material.tabs.TabLayout
 import com.google.android.material.transition.MaterialSharedAxis
 import androidx.transition.TransitionManager
 import java.text.DateFormat
 import java.util.Date
 
 class MainActivity : AppCompatActivity() {
-    private enum class Page(val label: String) {
-        LIVE("Live Trip"), HISTORY("History"), REPORTS("Reports"), DRIVERS("Drivers"), SETTINGS("Settings")
+    private enum class Page(val label: String, val shortLabel: String = label) {
+        LIVE("Live Trip", "Live"),
+        HISTORY("History"),
+        REPORTS("Reports"),
+        FLEET("Fleet"),
+        DRIVERS("Drivers"),
+        SETTINGS("Settings")
     }
 
     private val carSpeed = "com.google.android.gms.permission.CAR_SPEED"
@@ -47,19 +51,24 @@ class MainActivity : AppCompatActivity() {
         if (page == Page.SETTINGS) showPage()
     }
     private lateinit var content: FrameLayout
-    private lateinit var tabs: TabLayout
+    private lateinit var tabs: GlassSliderTabBar
+    private lateinit var appPalette: AppPalette
     private var driverDialog: androidx.appcompat.app.AlertDialog? = null
     private var page = Page.LIVE
     private var historyFilter: String? = null
     private var reportFilter: String? = null
     private var reportRange = 3
     private var reportByTrip = false
+    private var reportExcludeShort = false
     private var history: List<Trip>? = null
     private var historyLoaded = false
     private var live: LiveViews? = null
     private var historyList: TripAdapter? = null
     private var historyStatus: TextView? = null
     private var historyChips: ChipGroup? = null
+    private var fleetStatus: TextView? = null
+    private var fleetLiveBox: LinearLayout? = null
+    private var fleetHistoryBox: LinearLayout? = null
     private var resumed = false
     private val wide get() = resources.configuration.screenWidthDp >= 600 &&
         resources.configuration.fontScale <= 1.3f
@@ -68,14 +77,16 @@ class MainActivity : AppCompatActivity() {
         when (page) {
             Page.LIVE -> updateLive()
             Page.HISTORY, Page.REPORTS, Page.DRIVERS -> showPage()
-            Page.SETTINGS -> Unit
+            Page.FLEET, Page.SETTINGS -> Unit
         }
         maybePromptDriver()
     }
     private val historyChanged: () -> Unit = { loadHistory() }
+    private val fleetChanged: () -> Unit = { if (page == Page.FLEET) updateFleetViews() }
     private val ticker = object : Runnable {
         override fun run() {
             updateLive()
+            if (page == Page.FLEET) updateFleetViews()
             Disk.main.postDelayed(this, 1000)
         }
     }
@@ -98,23 +109,33 @@ class MainActivity : AppCompatActivity() {
         reportFilter = savedInstanceState?.getString("reportFilter")
         reportRange = savedInstanceState?.getInt("range", 3) ?: 3
         reportByTrip = savedInstanceState?.getBoolean("byTrip") ?: false
+        reportExcludeShort = savedInstanceState?.getBoolean("excludeShort") ?: false
         content = FrameLayout(this)
-        tabs = TabLayout(this).apply {
-            tabMode = TabLayout.MODE_SCROLLABLE
-            Page.entries.forEach { addTab(newTab().setText(it.label)) }
-            getTabAt(page.ordinal)?.select()
-            addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
-                override fun onTabSelected(tab: TabLayout.Tab) {
-                    val forward = tab.position > page.ordinal
-                    page = Page.entries[tab.position]
-                    showPage(animate = true, forward = forward)
-                }
-                override fun onTabUnselected(tab: TabLayout.Tab) = Unit
-                override fun onTabReselected(tab: TabLayout.Tab) = Unit
-            })
+        appPalette = resolveAppPalette(dark)
+        if (Build.VERSION.SDK_INT < 35) {
+            window.statusBarColor = appPalette.surface
+            window.navigationBarColor = appPalette.surface
+        }
+        window.decorView.setBackgroundColor(appPalette.surface)
+        tabs = GlassSliderTabBar(
+            context = this,
+            labels = Page.entries.map { it.shortLabel },
+            initialIndex = page.ordinal,
+            dark = dark,
+            trackBaseColor = appPalette.surfaceContainer,
+            textColor = appPalette.onSurface,
+            mutedTextColor = appPalette.onSurfaceMuted,
+            accentColor = appPalette.accent,
+            rimColor = appPalette.rim
+        ) { index ->
+            val forward = index > page.ordinal
+            page = Page.entries[index]
+            showPage(animate = true, forward = forward)
         }
         val root = column(0).apply {
-            setBackgroundColor(themeColor(com.google.android.material.R.attr.colorSurface))
+            clipChildren = false
+            clipToPadding = false
+            setBackgroundColor(appPalette.surface)
             addView(LinearLayout(this@MainActivity).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(18), dp(if (shortWindow) 4 else 10), dp(18), dp(if (shortWindow) 2 else 6))
@@ -122,12 +143,16 @@ class MainActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams(dp(if (shortWindow) 26 else 34), dp(if (shortWindow) 26 else 34)))
                 addView(label("GV-Connect", if (shortWindow) 20f else 25f).apply {
                     setPadding(dp(10), 0, 0, 0)
+                    setTextColor(appPalette.onSurface)
                     setTypeface(typeface, android.graphics.Typeface.BOLD)
                     ViewCompat.setAccessibilityHeading(this, true)
                 })
             })
-            addView(tabs)
             addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(tabs, LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(8)
+            })
         }
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -162,6 +187,7 @@ class MainActivity : AppCompatActivity() {
         outState.putString("reportFilter", reportFilter)
         outState.putInt("range", reportRange)
         outState.putBoolean("byTrip", reportByTrip)
+        outState.putBoolean("excludeShort", reportExcludeShort)
         super.onSaveInstanceState(outState)
     }
 
@@ -170,6 +196,7 @@ class MainActivity : AppCompatActivity() {
         resumed = true
         DriverRepository.listeners.add(driverChanged)
         TripStore.listeners.add(historyChanged)
+        FleetManager.listeners.add(fleetChanged)
         driverChanged()
         loadHistory()
         Disk.main.post(ticker)
@@ -182,6 +209,7 @@ class MainActivity : AppCompatActivity() {
         Disk.main.removeCallbacks(ticker)
         DriverRepository.listeners.remove(driverChanged)
         TripStore.listeners.remove(historyChanged)
+        FleetManager.listeners.remove(fleetChanged)
         super.onPause()
     }
 
@@ -204,10 +232,14 @@ class MainActivity : AppCompatActivity() {
         historyList = null
         historyStatus = null
         historyChips = null
+        fleetStatus = null
+        fleetLiveBox = null
+        fleetHistoryBox = null
         val view = when (page) {
             Page.LIVE -> scroll(if (VehicleConnection.connected) livePage() else disconnectedPage())
             Page.HISTORY -> historyPage()
             Page.REPORTS -> scroll(reportPage())
+            Page.FLEET -> scroll(fleetPage())
             Page.DRIVERS -> scroll(driversPage())
             Page.SETTINGS -> scroll(settingsPage())
         }
@@ -280,10 +312,10 @@ class MainActivity : AppCompatActivity() {
             }
             addView(label(message, 16f))
             for (index in 0 until childCount) {
-                (getChildAt(index) as TextView).setTextColor(themeColor(com.google.android.material.R.attr.colorOnPrimaryContainer))
+                (getChildAt(index) as TextView).setTextColor(appPalette.onSurface)
             }
         }).apply {
-            setCardBackgroundColor(themeColor(com.google.android.material.R.attr.colorPrimaryContainer))
+            setCardBackgroundColor(appPalette.heroSurface)
         })
     }
 
@@ -302,7 +334,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun livePage(): LinearLayout = column().apply {
         val dark = isDarkMode()
-        val glassText = themeColor(com.google.android.material.R.attr.colorOnPrimaryContainer)
+        val glassText = appPalette.onSurface
         val driverChip = Chip(this@MainActivity).apply {
             chipIcon = androidx.appcompat.content.res.AppCompatResources.getDrawable(context, R.drawable.ic_driver)
             chipIconTint = ColorStateList.valueOf(glassText)
@@ -346,12 +378,8 @@ class MainActivity : AppCompatActivity() {
             TripEngine.startTrip(this@MainActivity, resumePrevious = true)
             updateLive()
         }
-        val heroColor = if (GvSettings.matchPhone(this@MainActivity)) {
-            themeColor(com.google.android.material.R.attr.colorPrimaryContainer)
-        } else {
-            if (dark) GvTheme.current.heroDarkTint else GvTheme.current.heroLightTint
-        }
-        val surfaceColor = themeColor(com.google.android.material.R.attr.colorSurfaceContainer)
+        val heroColor = appPalette.heroSurface
+        val surfaceColor = appPalette.surfaceContainer
         val chamfer = dp(20).toFloat()
         val stroke = dp(1).coerceAtLeast(1).toFloat() * 1.25f
         val primary = column(if (shortWindow) 16 else 20).apply {
@@ -413,14 +441,15 @@ class MainActivity : AppCompatActivity() {
             ?: if (DriverRepository.error) "Could not load drivers" else "Loading drivers")
         ui.driver.isEnabled = selected != null
         setText(ui.status, "${TripEngine.state} · ${elapsed(trip?.durationMs ?: 0)}")
-        setText(ui.motion, TripEngine.motionText + if (TripEngine.saveFailed) " · Save failed" else "")
+        val alert = TripEngine.activeAlertBadge?.let { " · $it" }.orEmpty()
+        setText(ui.motion, TripEngine.motionText + alert + if (TripEngine.saveFailed) " · Save failed" else "")
         val kmh = TripEngine.liveSpeedKmh
         ui.speed.show(kmh)
-        setText(ui.source, if (kmh == null) TripEngine.speedText else "km/h · Vehicle")
+        setText(ui.source, if (kmh == null) TripEngine.speedText else "km/h · Vehicle" + if (TripEngine.carImuActive) " + IMU" else "")
         ui.distance.show(trip?.distanceKm ?: 0.0)
         ui.average.show(trip?.avgSpeedKmh ?: 0.0)
         ui.max.show(trip?.maxSpeedKmh ?: 0.0)
-        ui.smoothness.show(trip?.smoothnessScore?.toDouble())
+        ui.smoothness.show(trip?.smoothnessScore?.toDouble(), missing = "N/A")
         val target = when (TripEngine.state) {
             TripEngine.State.RECORDING, TripEngine.State.PAUSED -> TripEngine.pauseAction
             TripEngine.State.IDLE -> "Start Trip"
@@ -430,15 +459,11 @@ class MainActivity : AppCompatActivity() {
             ui.toggle.tag = recording
             val dark = isDarkMode()
             ui.status.chipBackgroundColor = ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
-            ui.status.setTextColor(
-                if (recording) (if (dark) GvTheme.current.darkAccent else GvTheme.current.lightAccent)
-                else themeColor(com.google.android.material.R.attr.colorOnPrimaryContainer)
-            )
+            ui.status.setTextColor(if (recording) appPalette.accent else appPalette.onSurface)
             setText(ui.toggle, target)
             ui.toggle.backgroundTintList = ColorStateList.valueOf(
-                if (recording) 0xFFC65D4E.toInt() else themeColor(com.google.android.material.R.attr.colorPrimary))
-            ui.toggle.setTextColor(if (recording) 0xFF240A06.toInt() else
-                themeColor(com.google.android.material.R.attr.colorOnPrimary))
+                if (recording) 0xFFC65D4E.toInt() else appPalette.primary)
+            ui.toggle.setTextColor(if (recording) 0xFFFFFFFF.toInt() else appPalette.onPrimary)
             if (ui.toggle.isShown) {
                 ui.toggle.animate().cancel()
                 ui.toggle.scaleX = .97f
@@ -464,7 +489,7 @@ class MainActivity : AppCompatActivity() {
                 DriverPrompt.markPicked()
                 dialog.dismiss()
                 if (page != Page.LIVE) {
-                    tabs.getTabAt(Page.LIVE.ordinal)?.select()
+                    tabs.selectTab(Page.LIVE.ordinal)
                 } else {
                     updateLive()
                 }
@@ -484,6 +509,193 @@ class MainActivity : AppCompatActivity() {
                 if (TripEngine.state == TripEngine.State.RECORDING) notice("Driver changed for the next trip")
                 dialog.dismiss()
             }.show()
+    }
+
+    private fun fleetPage() = column().apply {
+        val dark = isDarkMode()
+        val chamfer = dp(18).toFloat()
+        val stroke = dp(1).coerceAtLeast(1).toFloat() * 1.2f
+        val heroColor = appPalette.heroSurface
+
+        val status = label(FleetManager.statusText, 15f).also { fleetStatus = it }
+        val codeInput = com.google.android.material.textfield.TextInputEditText(this@MainActivity).apply {
+            hint = "Fleet code (e.g. GV482K)"
+            setTextColor(appPalette.onSurface)
+            setHintTextColor(appPalette.onSurfaceMuted)
+            backgroundTintList = ColorStateList.valueOf(appPalette.accent)
+            setSingleLine()
+            filters = arrayOf(android.text.InputFilter.LengthFilter(12))
+            setText(FleetSettings.code(context))
+        }
+        val nameInput = com.google.android.material.textfield.TextInputEditText(this@MainActivity).apply {
+            hint = "This phone name"
+            setTextColor(appPalette.onSurface)
+            setHintTextColor(appPalette.onSurfaceMuted)
+            backgroundTintList = ColorStateList.valueOf(appPalette.accent)
+            setSingleLine()
+            filters = arrayOf(android.text.InputFilter.LengthFilter(32))
+            setText(FleetSettings.deviceName(context))
+        }
+        val brokerInput = com.google.android.material.textfield.TextInputEditText(this@MainActivity).apply {
+            hint = "MQTT TLS broker (${MqttTlsFleetTransport.DEFAULT_BROKER})"
+            setTextColor(appPalette.onSurface)
+            setHintTextColor(appPalette.onSurfaceMuted)
+            backgroundTintList = ColorStateList.valueOf(appPalette.accent)
+            setSingleLine()
+            filters = arrayOf(android.text.InputFilter.LengthFilter(96))
+            setText(FleetSettings.broker(context))
+        }
+        val setup = column(16).apply {
+            background = GlassChamferDrawable(dark, chamfer, stroke, heroColor)
+            addView(label("Fleet live network", 22f))
+            addView(status)
+            addView(themedSwitch("Join & share with fleet", FleetSettings.enabled(context)) { enabled ->
+                FleetSettings.setCode(context, codeInput.text?.toString().orEmpty())
+                FleetSettings.setDeviceName(context, nameInput.text?.toString().orEmpty())
+                FleetSettings.setBroker(context, brokerInput.text?.toString().orEmpty())
+                FleetSettings.setEnabled(context, enabled)
+                updateFleetViews()
+            })
+            addView(nameInput)
+            addView(codeInput)
+            addView(brokerInput)
+            addView(LinearLayout(this@MainActivity).apply {
+                addView(button("Generate code") {
+                    val code = FleetCrypto.generateCode()
+                    codeInput.setText(code)
+                    FleetSettings.setCode(this@MainActivity, code)
+                    notice("Fleet code $code ready")
+                    updateFleetViews()
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+                addView(button("Save settings") {
+                    FleetSettings.setDeviceName(this@MainActivity, nameInput.text?.toString().orEmpty())
+                    FleetSettings.setCode(this@MainActivity, codeInput.text?.toString().orEmpty())
+                    FleetSettings.setBroker(this@MainActivity, brokerInput.text?.toString().orEmpty())
+                    notice(if (FleetSettings.enabled(this@MainActivity)) "Fleet settings saved" else "Saved. Turn on switch to join.")
+                    updateFleetViews()
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            })
+            addView(LinearLayout(this@MainActivity).apply {
+                addView(button("Request update") {
+                    if (FleetSettings.enabled(this@MainActivity)) {
+                        FleetManager.requestUpdate(this@MainActivity)
+                        notice("Requested latest fleet data")
+                    } else {
+                        notice("Turn on fleet switch first")
+                    }
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+                addView(button("Publish now") {
+                    if (FleetSettings.enabled(this@MainActivity)) {
+                        FleetManager.broadcastCurrent(this@MainActivity)
+                        notice("Published current snapshot")
+                    } else {
+                        notice("Turn on fleet switch first")
+                    }
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            })
+            addView(label("On-demand sync over 4G/5G, Wi-Fi, or hotspot (with LAN fallback). Telemetry is only published when requested (or when a trip completes) — no continuous background streaming. End-to-end AES-256-GCM encrypted using your Fleet Code. Live speed, Car IMU badge, and GPS are never shared.", 13f))
+        }
+        addView(card(setup).apply { setCardBackgroundColor(android.graphics.Color.TRANSPARENT) })
+
+        addView(label("Live fleet phones", 20f))
+        val liveBox = column(0).also { fleetLiveBox = it }
+        addView(liveBox)
+
+        addView(LinearLayout(this@MainActivity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(label("Saved fleet trips", 20f), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(button("Clear") {
+                MaterialAlertDialogBuilder(this@MainActivity).setTitle("Clear saved fleet trips?")
+                    .setMessage("Only completed fleet summaries stored on this phone will be cleared.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Clear") { _, _ -> FleetManager.clearCompletedTrips() }
+                    .show()
+            })
+        })
+        val histBox = column(0).also { fleetHistoryBox = it }
+        addView(histBox)
+
+        updateFleetViews()
+    }
+
+    private fun updateFleetViews() {
+        fleetStatus?.text = FleetManager.statusText
+        val liveBox = fleetLiveBox ?: return
+        val histBox = fleetHistoryBox ?: return
+        val now = System.currentTimeMillis()
+        val dark = isDarkMode()
+        val chamfer = dp(16).toFloat()
+        val stroke = dp(1).coerceAtLeast(1).toFloat() * 1.15f
+        val surfaceColor = appPalette.surfaceContainer
+
+        liveBox.removeAllViews()
+        val peers = FleetManager.peers
+        if (peers.isEmpty()) {
+            liveBox.addView(card(label(
+                if (FleetSettings.enabled(this)) "Waiting for other fleet phones over 4G/5G or Wi-Fi…"
+                else "Turn on fleet sharing above to view paired phones.", 14f
+            ).apply { setPadding(dp(14), dp(12), dp(14), dp(12)) }))
+        } else {
+            peers.forEach { s ->
+                val ageSec = ((now - s.updatedAtMs) / 1000L).coerceAtLeast(0L)
+                val online = (now - s.updatedAtMs) <= FleetManager.PEER_STALE_MS
+                val seenText = if (online) "Last seen ${ageSec}s ago" else "Offline (${ageSec}s ago)"
+                val scoreText = s.safetyScore?.let { "$it (${s.ratingBand})" } ?: "N/A"
+                val alerts = if (s.activeAlerts.isNotEmpty()) " · ${s.activeAlerts.joinToString(" · ")}" else ""
+                val startText = if (s.startTimeMs > 0L) {
+                    DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(s.startTimeMs))
+                } else "—"
+                val inner = column(14).apply {
+                    background = GlassChamferDrawable(dark, chamfer, stroke, surfaceColor)
+                    addView(label("${s.driverName} · ${s.deviceName}", 17f))
+                    addView(label("${s.state}$alerts · $seenText", 13f))
+                    addView(label("${decimal(s.distanceKm)} km · ${elapsed(s.durationMs)} · Started $startText", 15f))
+                    addView(label("Avg ${decimal(s.avgSpeedKmh)} km/h · Peak ${decimal(s.maxSpeedKmh)} km/h · Score $scoreText", 14f))
+                    setOnClickListener { showFleetDetail(s) }
+                }
+                liveBox.addView(card(inner).apply { setCardBackgroundColor(android.graphics.Color.TRANSPARENT) })
+            }
+        }
+
+        histBox.removeAllViews()
+        val trips = FleetManager.completedTrips
+        if (trips.isEmpty()) {
+            histBox.addView(card(label("No completed fleet trips yet.", 14f)
+                .apply { setPadding(dp(14), dp(12), dp(14), dp(12)) }))
+        } else {
+            trips.take(30).forEach { s ->
+                val date = if (s.startTimeMs > 0L) {
+                    DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(s.startTimeMs))
+                } else "Completed trip"
+                val scoreText = s.safetyScore?.let { "$it (${s.ratingBand})" } ?: "N/A"
+                val inner = column(14).apply {
+                    background = GlassChamferDrawable(dark, chamfer, stroke, surfaceColor)
+                    addView(label("$date · ${s.driverName} (${s.deviceName})", 15f))
+                    addView(label("${decimal(s.distanceKm)} km · ${elapsed(s.durationMs)} · Avg ${decimal(s.avgSpeedKmh)} · Max ${decimal(s.maxSpeedKmh)} · Score $scoreText", 13f))
+                    setOnClickListener { showFleetDetail(s) }
+                }
+                histBox.addView(card(inner).apply { setCardBackgroundColor(android.graphics.Color.TRANSPARENT) })
+            }
+        }
+    }
+
+    private fun showFleetDetail(s: FleetSnapshot) {
+        val scoreText = s.safetyScore?.let { "$it (${s.ratingBand})" } ?: "N/A"
+        val alerts = if (s.activeAlerts.isNotEmpty()) s.activeAlerts.joinToString(" · ") else "None"
+        MaterialAlertDialogBuilder(this)
+            .setTitle("${s.driverName} · ${s.deviceName}")
+            .setMessage(
+                "State: ${s.state} · Alerts: $alerts\n" +
+                "Distance ${decimal(s.distanceKm)} km · Duration ${elapsed(s.durationMs)}\n" +
+                "Avg ${decimal(s.avgSpeedKmh)} km/h · Peak ${decimal(s.maxSpeedKmh)} km/h\n" +
+                "Safety score: $scoreText\n\n" +
+                "HB ${s.harshBrakeCount} · HA ${s.rapidAccelCount} · HT ${s.sharpCornerCount} · Bumps ${s.bumpCount}\n" +
+                "ABT ${s.accelBeforeTurnCount} · BAT ${s.brakeAfterTurnCount} · FAB ${s.frequentAccelBrakeCount}\n" +
+                "OSL ${s.overSpeedCount} (${elapsed(s.overSpeedMs)}) · PD ${s.prolongedDrivingCount}\n" +
+                "Peak hrs: ${s.peakHoursEventCount} · Leisure hrs: ${s.leisureHoursEventCount}"
+            )
+            .setPositiveButton("Done", null)
+            .show()
     }
 
     private fun driversPage() = column().apply {
@@ -522,6 +734,9 @@ class MainActivity : AppCompatActivity() {
         val fields = column()
         val name = com.google.android.material.textfield.TextInputEditText(this).apply {
             hint = "Driver name"
+            setTextColor(appPalette.onSurface)
+            setHintTextColor(appPalette.onSurfaceMuted)
+            backgroundTintList = ColorStateList.valueOf(appPalette.accent)
             setSingleLine()
             filters = arrayOf(android.text.InputFilter.LengthFilter(60))
             setText(driver?.name.orEmpty())
@@ -591,12 +806,23 @@ class MainActivity : AppCompatActivity() {
         }) return
         filters.removeAllViews()
         labels.forEach { (driverId, name) ->
+            val chipColors = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(appPalette.primary, appPalette.surfaceContainer)
+            )
+            val chipTextColors = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(appPalette.onPrimary, appPalette.onSurface)
+            )
             filters.addView(Chip(android.view.ContextThemeWrapper(this, R.style.ThemeOverlay_GvConnect_FilterChip)).apply {
                 id = View.generateViewId()
                 tag = driverId
                 text = name
                 isCheckable = true
                 isChecked = driverId == historyFilter
+                chipBackgroundColor = chipColors
+                setTextColor(chipTextColors)
+                chipStrokeWidth = 0f
                 setOnClickListener { historyFilter = driverId; updateHistory() }
             })
         }
@@ -626,13 +852,27 @@ class MainActivity : AppCompatActivity() {
         override fun onBindViewHolder(holder: TripHolder, position: Int) {
             val t = getItem(position)
             val date = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(t.startTimeMs))
-            holder.body.text = "$date · ${t.driverName}\n${decimal(t.distanceKm)} km · ${elapsed(t.durationMs)}" +
-                "\nAvg ${decimal(t.avgSpeedKmh)} km/h · Max ${decimal(t.maxSpeedKmh)} km/h · Smoothness ${t.smoothnessScore ?: "—"}"
+            val scoreText = t.smoothnessScore?.let { "$it (${safetyBand(it)})" } ?: "N/A"
+            val sensorBadge = if (t.carImuAvailable) "Car IMU" else "Speed only"
+            val pdBadge = if (t.prolongedDrivingCount > 0) " · PD ${t.prolongedDrivingCount}" else ""
+            holder.body.text = "$date · ${t.driverName} · $sensorBadge\n" +
+                "${decimal(t.distanceKm)} km · ${elapsed(t.durationMs)}$pdBadge\n" +
+                "Avg ${decimal(t.avgSpeedKmh)} km/h · Max ${decimal(t.maxSpeedKmh)} km/h · Score $scoreText"
             holder.itemView.setOnClickListener {
+                val totalEvents = t.harshBrakeCount + t.rapidAccelCount + t.sharpCornerCount +
+                    t.accelBeforeTurnCount + t.brakeAfterTurnCount + t.overSpeedCount +
+                    t.frequentAccelBrakeCount + t.bumpCount + t.prolongedDrivingCount
+                val leisureEvents = (totalEvents - t.peakHoursEventCount).coerceAtLeast(0)
                 MaterialAlertDialogBuilder(this@MainActivity).setTitle(date)
-                    .setMessage("Moving ${elapsed(t.movingTimeMs)} · Idle ${elapsed(t.idleTimeMs)}\n" +
-                        "Stops ${t.stopsCount} · Harsh braking ${t.harshBrakeCount} · Rapid acceleration ${t.rapidAccelCount}\n" +
-                        "Sharp corners ${t.sharpCornerCount} · Bumps ${t.bumpCount}")
+                    .setMessage(
+                        "Safety score: $scoreText · Sensor: $sensorBadge\n" +
+                        "Moving ${elapsed(t.movingTimeMs)} · Idle ${elapsed(t.idleTimeMs)} · Stops ${t.stopsCount}\n\n" +
+                        "HB ${t.harshBrakeCount} · HA ${t.rapidAccelCount} · HT ${t.sharpCornerCount} · Bumps ${t.bumpCount}\n" +
+                        "ABT ${t.accelBeforeTurnCount} · BAT ${t.brakeAfterTurnCount} · FAB ${t.frequentAccelBrakeCount}\n" +
+                        "OSL ${t.overSpeedCount} (${elapsed(t.overSpeedMs)})" +
+                        (if (t.prolongedDrivingCount > 0) " · PD ${t.prolongedDrivingCount} (3h+ alert)" else " · PD 0") + "\n" +
+                        "Peak hrs events: ${t.peakHoursEventCount} · Leisure hrs: $leisureEvents"
+                    )
                     .setPositiveButton("Done", null).show()
             }
         }
@@ -643,13 +883,17 @@ class MainActivity : AppCompatActivity() {
     private fun reportPage() = column().apply {
         addView(selector(listOf("Today", "This Week", "This Month", "All Time"), reportRange) { reportRange = it; showPage() })
         addView(driverFilter(reportFilter) { reportFilter = it; showPage() })
-        val trips = filterTrips(history.orEmpty(), reportFilter, rangeStart(reportRange))
+        addView(themedSwitch("Exclude trips < 1 km", reportExcludeShort) { checked ->
+            reportExcludeShort = checked; showPage()
+        })
+        val trips = filterTrips(history.orEmpty(), reportFilter, rangeStart(reportRange), reportExcludeShort)
         val report = Report(trips)
         if (history == null) addView(label(if (historyLoaded) "Could not read saved trips" else "Loading trips"))
+        val scoreLabel = report.smoothness?.let { "${decimal(it)} / 100 (${report.band})" } ?: "N/A"
         val summaries = listOf(
             summary("Distance & drive time", "${decimal(report.distance)} km", report.time),
             summary("Average & peak speed", "${decimal(report.average)} km/h", "Peak ${decimal(report.peak)} km/h"),
-            summary("Trips & average smoothness", "${trips.size}", "Smoothness ${report.smoothness?.let(::decimal) ?: "—"} / 100")
+            summary("Trips & safety score", "${trips.size}", "Score $scoreLabel")
         )
         if (wide) addView(LinearLayout(this@MainActivity).apply {
             isBaselineAligned = false
@@ -661,6 +905,13 @@ class MainActivity : AppCompatActivity() {
             }
         }) else summaries.forEach { addView(it) }
         if (trips.isNotEmpty()) {
+            val leisureEvents = (report.totalEvents - report.peakEvents).coerceAtLeast(0)
+            addView(card(column().apply {
+                addView(label("Safety event breakdown", 19f))
+                addView(label("HB ${report.hb} · HA ${report.ha} · HT ${report.ht} · ABT ${report.abt} · BAT ${report.bat}"))
+                addView(label("OSL ${report.oslCount} (${elapsed(report.oslMs)}) · FAB ${report.fab} · PD ${report.pd}"))
+                addView(label("Peak hrs events: ${report.peakEvents} · Leisure hrs: $leisureEvents"))
+            }))
             val bars = if (reportByTrip) trips.take(14).asReversed().map { dateLabel(it.day()) to it.distanceKm }
             else trips.groupBy { it.day() }.toSortedMap().entries.toList().takeLast(14)
                 .map { dateLabel(it.key) to it.value.sumOf(Trip::distanceKm) }
@@ -670,7 +921,8 @@ class MainActivity : AppCompatActivity() {
                     showPage()
                 })
                 addView(ReportChart(this@MainActivity, bars.map { it.second },
-                    bars.map { "${it.first} · ${decimal(it.second)} km" }, ReportChart.Mode.BARS), LinearLayout.LayoutParams(-1, dp(100)))
+                    bars.map { "${it.first} · ${decimal(it.second)} km" }, ReportChart.Mode.BARS,
+                    appPalette.primary, appPalette.heroSurface, appPalette.onSurface), LinearLayout.LayoutParams(-1, dp(100)))
                 addView(label("${bars.first().first} – ${bars.last().first}"))
             }))
             val observed = report.moving + report.idle
@@ -678,12 +930,14 @@ class MainActivity : AppCompatActivity() {
                 val text = "Moving ${elapsed(report.moving)} · Idle ${elapsed(report.idle)}"
                 addView(label(text))
                 addView(ReportChart(this@MainActivity, listOf(report.moving.toDouble() / observed),
-                    listOf(text), ReportChart.Mode.RATIO), LinearLayout.LayoutParams(-1, dp(14)))
+                    listOf(text), ReportChart.Mode.RATIO,
+                    appPalette.primary, appPalette.heroSurface, appPalette.onSurface), LinearLayout.LayoutParams(-1, dp(14)))
             }))
             val trend = trips.take(20).asReversed().mapNotNull { it.smoothnessScore?.toDouble() }
             if (trend.isNotEmpty()) addView(card(column().apply {
                 addView(label("Smoothness trend", 19f))
-                addView(ReportChart(this@MainActivity, trend, trend.map(::decimal), ReportChart.Mode.TREND),
+                addView(ReportChart(this@MainActivity, trend, trend.map(::decimal), ReportChart.Mode.TREND,
+                    appPalette.primary, appPalette.heroSurface, appPalette.onSurface),
                     LinearLayout.LayoutParams(-1, dp(72)))
             }))
             if (reportFilter == null) {
@@ -721,20 +975,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun settingsPage() = column().apply {
         addView(label("Appearance", 22f))
-        addView(MaterialSwitch(this@MainActivity).apply {
-            text = "Match phone colors"
-            isChecked = GvSettings.matchPhone(context)
-            isEnabled = Build.VERSION.SDK_INT >= 31
-            setOnCheckedChangeListener { _, enabled -> GvSettings.set(context, "dynamic", enabled); recreate() }
-        })
-        addView(label("HUD & card theme"))
+        addView(themedSwitch("Match phone colors", GvSettings.matchPhone(this@MainActivity)) { enabled ->
+            GvSettings.set(this@MainActivity, "dynamic", enabled); recreate()
+        }.apply { isEnabled = Build.VERSION.SDK_INT >= 31 })
+        addView(label("App & HUD theme"))
         val themeNames = GvTheme.presets.map { it.name }
         val currentTheme = themeNames.indexOf(GvSettings.accentTheme(this@MainActivity)).coerceAtLeast(0)
         addView(selector(themeNames, currentTheme) { index ->
             GvSettings.setAccentTheme(this@MainActivity, themeNames[index])
-            showPage()
+            recreate()
         })
-        addView(label("Applies to the car HUD, Live Trip glass panel, and widget (when phone colors are off). Light and dark follow the system."))
+        addView(label("Applies across the entire phone app, car HUD, and widget (when phone colors are off). Light and dark follow the system."))
         addView(label("Sensors & alerts", 22f))
         addView(button(if (granted(carSpeed)) "Car speed permission granted" else "Grant car speed permission") {
             permissions.launch(arrayOf(carSpeed))
@@ -742,18 +993,26 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= 33) addView(button("Enable trip notifications") {
             permissions.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
         }.apply { isEnabled = !granted(Manifest.permission.POST_NOTIFICATIONS) })
-        addView(MaterialSwitch(this@MainActivity).apply {
-            text = "Ask for driver on Android Auto connect"
-            isChecked = GvSettings.promptDriver(context)
-            setOnCheckedChangeListener { _, enabled -> GvSettings.setPromptDriver(context, enabled) }
+        addView(themedSwitch("Ask for driver on Android Auto connect", GvSettings.promptDriver(this@MainActivity)) { enabled ->
+            GvSettings.setPromptDriver(this@MainActivity, enabled)
         })
         addView(label("Opens the driver picker once per connection and returns to the home screen after selection."))
-        addView(MaterialSwitch(this@MainActivity).apply {
-            text = "Auto-start trip above 15 km/h"
-            isChecked = GvSettings.autoStart(context)
-            setOnCheckedChangeListener { _, enabled -> GvSettings.setAutoStart(context, enabled) }
+        addView(themedSwitch("Auto-start trip above 15 km/h", GvSettings.autoStart(this@MainActivity)) { enabled ->
+            GvSettings.setAutoStart(this@MainActivity, enabled)
         })
         addView(label("Starts recording automatically when vehicle speed rises above 15 km/h while Android Auto is connected."))
+        addView(label("Speed limit alert (OSL)", 22f))
+        val limitValues = SafetyConfig.speedLimitOptions
+        val limitLabels = limitValues.map { if (it == 0) "Off" else "$it km/h" }
+        val currentLimit = limitValues.indexOf(GvSettings.speedLimitKmh(this@MainActivity)).coerceAtLeast(0)
+        addView(selector(limitLabels, currentLimit) { index ->
+            GvSettings.setSpeedLimitKmh(this@MainActivity, limitValues[index])
+            showPage()
+        })
+        addView(themedSwitch("Peak hours weighting", GvSettings.peakWeighting(this@MainActivity)) { enabled ->
+            GvSettings.setPeakWeighting(this@MainActivity, enabled)
+        })
+        addView(label("Uses local device time only (08:00–11:00 and 17:00–21:00 = Peak Hrs). No GPS or traffic APIs."))
         addView(label("Auto-pause delay", 22f))
         val autoPauseValues = GvSettings.autoPauseOptions
         val autoPauseLabels = autoPauseValues.map { seconds ->
@@ -779,6 +1038,30 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun resolveAppPalette(dark: Boolean): AppPalette {
+        if (Build.VERSION.SDK_INT >= 31 && GvSettings.matchPhone(this)) {
+            val primary = themeColor(com.google.android.material.R.attr.colorPrimary)
+            val onPrimary = themeColor(com.google.android.material.R.attr.colorOnPrimary)
+            val surface = themeColor(com.google.android.material.R.attr.colorSurface)
+            val card = themeColor(com.google.android.material.R.attr.colorSurfaceContainer)
+            val hero = themeColor(com.google.android.material.R.attr.colorPrimaryContainer)
+            val onSurface = themeColor(com.google.android.material.R.attr.colorOnSurface)
+            return AppPalette(
+                dark = dark,
+                surface = surface,
+                surfaceContainer = card,
+                heroSurface = hero,
+                primary = primary,
+                onPrimary = onPrimary,
+                onSurface = onSurface,
+                onSurfaceMuted = (onSurface and 0x00FFFFFF) or 0xA6000000.toInt(),
+                accent = primary,
+                rim = (primary and 0x00FFFFFF) or (if (dark) 0x55000000 else 0x44000000)
+            )
+        }
+        return GvTheme.select(GvSettings.accentTheme(this)).resolve(dark)
+    }
+
     private fun granted(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
     private fun notice(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
     private fun themeColor(attribute: Int) = MaterialColors.getColor(content, attribute)
@@ -792,6 +1075,7 @@ class MainActivity : AppCompatActivity() {
     private fun label(value: String, size: Float = 15f) = TextView(this).apply {
         text = value
         textSize = size
+        if (::appPalette.isInitialized) setTextColor(appPalette.onSurface)
         setPadding(0, dp(4), 0, dp(4))
     }
     private fun setText(view: TextView, value: String) {
@@ -801,9 +1085,37 @@ class MainActivity : AppCompatActivity() {
         text = title
         setOnClickListener { click() }
         minHeight = dp(48)
+        if (::appPalette.isInitialized) {
+            backgroundTintList = ColorStateList(
+                arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+                intArrayOf(appPalette.surfaceContainer, appPalette.primary)
+            )
+            setTextColor(
+                ColorStateList(
+                    arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+                    intArrayOf(appPalette.onSurfaceMuted, appPalette.onPrimary)
+                )
+            )
+        }
     }
+    private fun themedSwitch(title: String, checked: Boolean, onChange: (Boolean) -> Unit) =
+        MaterialSwitch(this@MainActivity).apply {
+            text = title
+            isChecked = checked
+            setTextColor(appPalette.onSurface)
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(appPalette.primary, appPalette.surfaceContainer)
+            )
+            thumbTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(appPalette.onPrimary, appPalette.onSurfaceMuted)
+            )
+            setOnCheckedChangeListener { _, enabled -> onChange(enabled) }
+        }
     private fun card(view: View) = MaterialCardView(this).apply {
-        setCardBackgroundColor(MaterialColors.getColor(this, com.google.android.material.R.attr.colorSurfaceContainer))
+        setCardBackgroundColor(if (::appPalette.isInitialized) appPalette.surfaceContainer
+            else MaterialColors.getColor(this, com.google.android.material.R.attr.colorSurfaceContainer))
         radius = dp(20).toFloat()
         cardElevation = 0f
         strokeWidth = 0
@@ -818,7 +1130,19 @@ class MainActivity : AppCompatActivity() {
     private fun selector(values: List<String>, current: Int, changed: (Int) -> Unit) = Spinner(this).apply {
         gravity = Gravity.START
         minimumHeight = dp(48)
-        adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, values)
+        backgroundTintList = ColorStateList.valueOf(appPalette.accent)
+        adapter = object : ArrayAdapter<String>(context, android.R.layout.simple_spinner_dropdown_item, values) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                (super.getView(position, convertView, parent) as TextView).apply {
+                    setTextColor(appPalette.onSurface)
+                }
+
+            override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
+                (super.getDropDownView(position, convertView, parent) as TextView).apply {
+                    setTextColor(appPalette.onSurface)
+                    setBackgroundColor(appPalette.surfaceContainer)
+                }
+        }
         setSelection(current)
         onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>, view: View?, position: Int, id: Long) {

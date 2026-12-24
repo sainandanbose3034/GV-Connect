@@ -12,7 +12,15 @@ data class Trip(
     val distanceKm: Double, val avgSpeedKmh: Double, val movingAvgSpeedKmh: Double,
     val maxSpeedKmh: Double, val stopsCount: Int, val harshBrakeCount: Int, val rapidAccelCount: Int,
     val smoothnessScore: Int?, val sampleCount: Int, val sharpCornerCount: Int = 0,
-    val bumpCount: Int = 0
+    val bumpCount: Int = 0,
+    val accelBeforeTurnCount: Int = 0,
+    val brakeAfterTurnCount: Int = 0,
+    val overSpeedCount: Int = 0,
+    val overSpeedMs: Long = 0L,
+    val frequentAccelBrakeCount: Int = 0,
+    val prolongedDrivingCount: Int = 0,
+    val peakHoursEventCount: Int = 0,
+    val carImuAvailable: Boolean = false
 )
 
 internal object TripJson {
@@ -59,6 +67,14 @@ internal object TripJson {
         .put("harshBrakeCount", t.harshBrakeCount).put("rapidAccelCount", t.rapidAccelCount)
         .put("smoothnessScore", t.smoothnessScore ?: JSONObject.NULL).put("sampleCount", t.sampleCount)
         .put("sharpCornerCount", t.sharpCornerCount).put("bumpCount", t.bumpCount)
+        .put("accelBeforeTurnCount", t.accelBeforeTurnCount)
+        .put("brakeAfterTurnCount", t.brakeAfterTurnCount)
+        .put("overSpeedCount", t.overSpeedCount)
+        .put("overSpeedMs", t.overSpeedMs)
+        .put("frequentAccelBrakeCount", t.frequentAccelBrakeCount)
+        .put("prolongedDrivingCount", t.prolongedDrivingCount)
+        .put("peakHoursEventCount", t.peakHoursEventCount)
+        .put("carImuAvailable", t.carImuAvailable)
 
     fun decode(o: JSONObject, index: Int): Trip = with(o) {
         val start = optLong("startTimeMs", optLong("startTimestamp"))
@@ -69,7 +85,11 @@ internal object TripJson {
             optDouble("avgSpeedKmh", 0.0), optDouble("movingAvgSpeedKmh", 0.0),
             optDouble("maxSpeedKmh", 0.0), optInt("stopsCount"), optInt("harshBrakeCount"),
             optInt("rapidAccelCount"), if (isNull("smoothnessScore")) null else getInt("smoothnessScore"),
-            optInt("sampleCount"), optInt("sharpCornerCount"), optInt("bumpCount"))
+            optInt("sampleCount"), optInt("sharpCornerCount"), optInt("bumpCount"),
+            optInt("accelBeforeTurnCount", 0), optInt("brakeAfterTurnCount", 0),
+            optInt("overSpeedCount", 0), optLong("overSpeedMs", 0L),
+            optInt("frequentAccelBrakeCount", 0), optInt("prolongedDrivingCount", 0),
+            optInt("peakHoursEventCount", 0), optBoolean("carImuAvailable", false))
     }
 }
 

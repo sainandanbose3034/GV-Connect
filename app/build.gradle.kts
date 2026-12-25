@@ -61,4 +61,5 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("androidx.car.app:app:1.4.0")
     implementation("androidx.car.app:app-projected:1.4.0")
+    implementation("org.osmdroid:osmdroid-android:6.1.20")
 }

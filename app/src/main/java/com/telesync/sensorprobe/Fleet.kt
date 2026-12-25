@@ -60,7 +60,8 @@ data class FleetSnapshot(
     val overSpeedCount: Int,
     val overSpeedMs: Long,
     val peakHoursEventCount: Int,
-    val leisureHoursEventCount: Int
+    val leisureHoursEventCount: Int,
+    val routePreview: List<RoutePoint> = emptyList()
 ) {
     companion object {
         fun fromTrip(
@@ -71,7 +72,8 @@ data class FleetSnapshot(
             stateLabel: String,
             activeAlerts: List<String>,
             completed: Boolean,
-            nowWallMs: Long
+            nowWallMs: Long,
+            routePreview: List<RoutePoint> = emptyList()
         ): FleetSnapshot {
             val hb = trip?.harshBrakeCount ?: 0
             val ha = trip?.rapidAccelCount ?: 0
@@ -113,7 +115,8 @@ data class FleetSnapshot(
                 overSpeedCount = osl,
                 overSpeedMs = trip?.overSpeedMs ?: 0L,
                 peakHoursEventCount = peak,
-                leisureHoursEventCount = leisure
+                leisureHoursEventCount = leisure,
+                routePreview = routePreview
             )
         }
     }
@@ -151,6 +154,11 @@ internal object FleetJson {
             .put("overSpeedMs", s.overSpeedMs)
             .put("peakHoursEventCount", s.peakHoursEventCount)
             .put("leisureHoursEventCount", s.leisureHoursEventCount)
+            .also { obj ->
+                if (s.routePreview.isNotEmpty()) {
+                    obj.put("routePreview", RouteJson.encode(s.routePreview))
+                }
+            }
     }
 
     fun decode(o: JSONObject): FleetSnapshot {
@@ -185,7 +193,8 @@ internal object FleetJson {
             overSpeedCount = o.optInt("overSpeedCount", 0),
             overSpeedMs = o.optLong("overSpeedMs", 0L),
             peakHoursEventCount = o.optInt("peakHoursEventCount", 0),
-            leisureHoursEventCount = o.optInt("leisureHoursEventCount", 0)
+            leisureHoursEventCount = o.optInt("leisureHoursEventCount", 0),
+            routePreview = o.optJSONArray("routePreview")?.let(RouteJson::decode).orEmpty()
         )
     }
 
@@ -905,21 +914,24 @@ object FleetManager {
             if (TripEngine.isOverSpeedActive) "OSL" else null,
             if (TripEngine.isProlongedDrivingActive) "PD 3h+" else null
         )
+        val activeTrip = TripEngine.trip
+        val preview = RouteStore.activePreview(activeTrip?.id)
         val snapshot = FleetSnapshot.fromTrip(
             deviceId = FleetSettings.deviceId(context),
             deviceName = FleetSettings.deviceName(context),
-            trip = TripEngine.trip,
+            trip = activeTrip,
             driverName = TripEngine.tripDriver?.name ?: DriverRepository.active?.name ?: "Driver",
             stateLabel = stateLabel,
             activeAlerts = alerts,
             completed = false,
-            nowWallMs = System.currentTimeMillis()
+            nowWallMs = System.currentTimeMillis(),
+            routePreview = preview
         )
         lanTransport.publish(snapshot, code)
         mqttTransport.publish(snapshot, code)
     }
 
-    fun publishCompleted(trip: Trip) {
+    fun publishCompleted(trip: Trip, routePreview: List<RoutePoint> = emptyList()) {
         val ctx = appContext ?: return
         val code = FleetCrypto.normalizeCode(FleetSettings.code(ctx))
         if (!FleetSettings.enabled(ctx) || code.length < 4) return
@@ -931,7 +943,8 @@ object FleetManager {
             stateLabel = "COMPLETED",
             activeAlerts = emptyList(),
             completed = true,
-            nowWallMs = System.currentTimeMillis()
+            nowWallMs = System.currentTimeMillis(),
+            routePreview = routePreview
         )
         saveCompletedTrip(snapshot)
         // Publish retained to MQTT TLS + repeat briefly over UDP LAN.

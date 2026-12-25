@@ -58,8 +58,9 @@ internal data class Report(val trips: List<Trip>) {
     val oslMs = trips.sumOf { it.overSpeedMs }
     val fab = trips.sumOf { it.frequentAccelBrakeCount }
     val pd = trips.sumOf { it.prolongedDrivingCount }
+    val jerk = trips.sumOf { it.jerkCount }
     val peakEvents = trips.sumOf { it.peakHoursEventCount }
-    val totalEvents = hb + ha + ht + abt + bat + oslCount + fab + trips.sumOf { it.bumpCount } + pd
+    val totalEvents = hb + ha + ht + abt + bat + oslCount + fab + trips.sumOf { it.bumpCount } + pd + jerk
     val time get() = "${duration / 3600000}h ${duration / 60000 % 60}m"
 }
 
@@ -76,7 +77,7 @@ internal fun formatCsv(trips: List<Trip>): String {
         return "\"${safe.replace("\"", "\"\"")}\""
     }
     return buildString {
-        appendLine("Trip ID,Driver ID,Driver,Start UTC,End UTC,Duration (ms),Moving (ms),Idle (ms),Distance (km),Average (km/h),Moving average (km/h),Peak (km/h),Stops,Harsh brakes,Rapid accelerations,Sharp corners,Bumps,Smoothness,ABT (Accel before turn),BAT (Brake after turn),OSL count,OSL duration (ms),FAB count,PD count,Peak hour events,Car IMU,Rating band")
+        appendLine("Trip ID,Driver ID,Driver,Start UTC,End UTC,Duration (ms),Moving (ms),Idle (ms),Distance (km),Average (km/h),Moving average (km/h),Peak (km/h),Stops,Harsh brakes,Rapid accelerations,Sharp corners,Bumps,Smoothness,ABT (Accel before turn),BAT (Brake after turn),OSL count,OSL duration (ms),FAB count,PD count,Peak hour events,Car IMU,Rating band,Jerk count")
         trips.forEach { t ->
             appendLine(listOf(csv(t.id), csv(t.driverId), csv(t.driverName),
                 Instant.ofEpochMilli(t.startTimeMs), Instant.ofEpochMilli(t.endTimeMs),
@@ -85,7 +86,7 @@ internal fun formatCsv(trips: List<Trip>): String {
                 t.rapidAccelCount, t.sharpCornerCount, t.bumpCount, t.smoothnessScore ?: "",
                 t.accelBeforeTurnCount, t.brakeAfterTurnCount, t.overSpeedCount, t.overSpeedMs,
                 t.frequentAccelBrakeCount, t.prolongedDrivingCount, t.peakHoursEventCount,
-                t.carImuAvailable, csv(safetyBand(t.smoothnessScore))).joinToString(","))
+                t.carImuAvailable, csv(safetyBand(t.smoothnessScore)), t.jerkCount).joinToString(","))
         }
     }
 }

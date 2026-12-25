@@ -48,7 +48,12 @@ class MainActivity : AppCompatActivity() {
 
     private val carSpeed = "com.google.android.gms.permission.CAR_SPEED"
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (page == Page.SETTINGS) showPage()
+        TripEngine.setRouteRecordingEnabled(true, this)
+        when (page) {
+            Page.LIVE -> updateLive()
+            Page.SETTINGS -> showPage()
+            else -> Unit
+        }
     }
     private lateinit var content: FrameLayout
     private lateinit var tabs: GlassSliderTabBar
@@ -310,29 +315,24 @@ class MainActivity : AppCompatActivity() {
     private fun disconnectedPage() = column().apply {
         val awaitingApp = VehicleConnection.state.value == CarConnectionState.WAITING_FOR_APP
         addView(card(column(22).apply {
-            val title = if (awaitingApp) "Open GV-Connect on Android Auto" else "Connect to a Car"
-            addView(label(title, 25f).apply { ViewCompat.setAccessibilityHeading(this, true) })
-            val message = if (awaitingApp) {
-                "Android Auto is connected. Open GV-Connect from the car launcher to start the vehicle speed feed."
-            } else {
-                "Connect your phone to the Grand Vitara via Android Auto to view live speed and record trips."
-            }
-            addView(label(message, 16f))
-            for (index in 0 until childCount) {
-                (getChildAt(index) as TextView).setTextColor(appPalette.onSurface)
-            }
+            val title = if (awaitingApp) "Open GV-Connect on car screen" else "Connect to car"
+            addView(label(title, 24f).apply { ViewCompat.setAccessibilityHeading(this, true) })
+            val message = if (awaitingApp) "Tap GV-Connect in Android Auto to start."
+            else "Plug into Android Auto to start a trip."
+            addView(label(message, 15f).apply { setTextColor(appPalette.onSurfaceMuted) })
         }).apply {
             setCardBackgroundColor(appPalette.heroSurface)
         })
     }
 
     private data class LiveViews(
-        val driver: Chip, val status: Chip, val motion: TextView, val source: TextView,
-        val speed: Metric, val distance: Metric, val average: Metric, val max: Metric, val smoothness: Metric,
-        val toggle: MaterialButton, val resumePrevious: MaterialButton
+        val driver: Chip, val status: Chip, val motion: TextView,
+        val distance: Metric, val average: Metric, val max: Metric, val smoothness: Metric,
+        val toggle: MaterialButton, val resumePrevious: MaterialButton,
+        val routePreview: RoutePreviewView, val routeLabel: TextView, val locationBtn: MaterialButton
     ) {
         fun stopAnimations() {
-            listOf(speed, distance, average, max, smoothness).forEach(Metric::cancel)
+            listOf(distance, average, max, smoothness).forEach(Metric::cancel)
         }
     }
 
@@ -364,8 +364,6 @@ class MainActivity : AppCompatActivity() {
             setTextColor(glassText)
         }
         val motion = label("", 14f).apply { setTextColor(glassText) }
-        val source = label("", 14f).apply { setTextColor(glassText) }
-        val speed = Metric(numericLabel(if (shortWindow) 50f else 64f).apply { setTextColor(glassText) }, 1, "")
         val distance = Metric(numericLabel(25f), 3, " km")
         val average = Metric(numericLabel(25f), 1, " km/h")
         val maximum = Metric(numericLabel(25f), 1, " km/h")
@@ -392,11 +390,9 @@ class MainActivity : AppCompatActivity() {
         val primary = column(if (shortWindow) 16 else 20).apply {
             background = GlassChamferDrawable(dark, chamfer, stroke, heroColor)
             addView(driverChip, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(4) })
-            addView(status, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(6) })
-            addView(speed.view)
-            addView(source)
+            addView(status, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(4) })
             addView(motion)
-            addView(toggle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            addView(toggle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
             addView(resumePrevious, LinearLayout.LayoutParams(-1, -2))
         }
         val tripMetrics = column(if (shortWindow) 12 else 16).apply {
@@ -410,6 +406,37 @@ class MainActivity : AppCompatActivity() {
         val metrics = card(tripMetrics).apply {
             setCardBackgroundColor(android.graphics.Color.TRANSPARENT)
         }
+        val routeLabel = label("Live map", 13f).apply { setTextColor(appPalette.onSurfaceMuted) }
+        val locationBtn = button("Enable location") {
+            permissions.launch(arrayOf(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            ))
+        }.apply {
+            cornerRadius = dp(12)
+            visibility = View.GONE
+        }
+        val routePreview = RoutePreviewView(this@MainActivity).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, dp(if (shortWindow) 120 else 160)).apply { topMargin = dp(6) }
+            setOnClickListener {
+                val activeTrip = TripEngine.trip ?: return@setOnClickListener
+                val pts = RouteStore.activePreview(activeTrip.id, maxPoints = 500)
+                if (pts.isEmpty()) return@setOnClickListener
+                val key = "live-${activeTrip.id}"
+                RouteStore.putTransient(key, pts)
+                val scoreText = activeTrip.smoothnessScore?.let { "$it (${safetyBand(it)})" } ?: "N/A"
+                startActivity(Intent(this@MainActivity, RouteMapActivity::class.java)
+                    .putExtra(RouteMapActivity.EXTRA_TRANSIENT_KEY, key)
+                    .putExtra(RouteMapActivity.EXTRA_TITLE, "Live route · ${activeTrip.driverName}")
+                    .putExtra(RouteMapActivity.EXTRA_SUBTITLE, "${decimal(activeTrip.distanceKm)} km · ${elapsed(activeTrip.durationMs)} · Score $scoreText"))
+            }
+        }
+        val routeCard = card(column(12).apply {
+            addView(routeLabel)
+            addView(locationBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+            addView(routePreview)
+        })
+
         if (wide) addView(LinearLayout(this@MainActivity).apply {
             isBaselineAligned = false
             addView(hero, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(12) })
@@ -418,7 +445,9 @@ class MainActivity : AppCompatActivity() {
             addView(hero)
             addView(metrics)
         }
-        live = LiveViews(driverChip, status, motion, source, speed, distance, average, maximum, smoothness, toggle, resumePrevious)
+        addView(routeCard)
+        live = LiveViews(driverChip, status, motion, distance, average, maximum, smoothness,
+            toggle, resumePrevious, routePreview, routeLabel, locationBtn)
         updateLive()
     }
 
@@ -450,13 +479,10 @@ class MainActivity : AppCompatActivity() {
         setText(ui.status, "${TripEngine.state} · ${elapsed(trip?.durationMs ?: 0)}")
         val alert = TripEngine.activeAlertBadge?.let { " · $it" }.orEmpty()
         setText(ui.motion, TripEngine.motionText + alert + if (TripEngine.saveFailed) " · Save failed" else "")
-        val kmh = TripEngine.liveSpeedKmh
-        ui.speed.show(kmh)
-        setText(ui.source, if (kmh == null) TripEngine.speedText else "km/h · Vehicle" + if (TripEngine.carImuActive) " + IMU" else "")
         ui.distance.show(trip?.distanceKm ?: 0.0)
         ui.average.show(trip?.avgSpeedKmh ?: 0.0)
         ui.max.show(trip?.maxSpeedKmh ?: 0.0)
-        ui.smoothness.show(trip?.smoothnessScore?.toDouble(), missing = "N/A")
+        ui.smoothness.show(trip?.smoothnessScore?.toDouble(), missing = "—")
         val target = when (TripEngine.state) {
             TripEngine.State.RECORDING, TripEngine.State.PAUSED -> TripEngine.pauseAction
             TripEngine.State.IDLE -> "Start Trip"
@@ -464,7 +490,6 @@ class MainActivity : AppCompatActivity() {
         ui.resumePrevious.visibility = if (!TripEngine.active && TripEngine.previousTrip != null) View.VISIBLE else View.GONE
         if (ui.toggle.text != target || ui.toggle.tag == null) {
             ui.toggle.tag = recording
-            val dark = isDarkMode()
             ui.status.chipBackgroundColor = ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
             ui.status.setTextColor(if (recording) appPalette.accent else appPalette.onSurface)
             setText(ui.toggle, target)
@@ -480,6 +505,18 @@ class MainActivity : AppCompatActivity() {
         }
         ui.toggle.isEnabled = !TripEngine.autoPaused && (TripEngine.active || TripEngine.canStart)
         ui.resumePrevious.isEnabled = TripEngine.canStart
+
+        val hasLoc = granted(Manifest.permission.ACCESS_FINE_LOCATION) ||
+            granted(Manifest.permission.ACCESS_COARSE_LOCATION)
+        ui.locationBtn.visibility = if (hasLoc) View.GONE else View.VISIBLE
+        val pts = if (trip != null && TripEngine.active) RouteStore.activePreview(trip.id, maxPoints = 120) else emptyList()
+        ui.routePreview.setPoints(pts, showLiveMarker = true)
+        setText(ui.routeLabel, when {
+            !hasLoc -> "Live map · location needed"
+            pts.isNotEmpty() -> "Live map · tap to expand"
+            TripEngine.active -> "Live map · waiting for GPS…"
+            else -> "Live map"
+        })
     }
 
     private fun maybePromptDriver() {
@@ -608,6 +645,13 @@ class MainActivity : AppCompatActivity() {
                 addView(label("${s.state}$alerts · $seenText", 13f).apply { setTextColor(appPalette.onSurfaceMuted) })
                 addView(label("${decimal(s.distanceKm)} km · ${elapsed(s.durationMs)} · Started $startText", 15f))
                 addView(label("Avg ${decimal(s.avgSpeedKmh)} km/h · Peak ${decimal(s.maxSpeedKmh)} km/h · Score $scoreText", 14f))
+                if (s.routePreview.isNotEmpty()) {
+                    addView(RoutePreviewView(this@MainActivity).apply {
+                        setPoints(s.routePreview)
+                        layoutParams = LinearLayout.LayoutParams(-1, dp(124)).apply { topMargin = dp(8) }
+                        setOnClickListener { openFleetRoute(s) }
+                    })
+                }
                 setOnClickListener { showFleetDetail(s) }
             }
             liveBox.addView(card(inner))
@@ -623,16 +667,33 @@ class MainActivity : AppCompatActivity() {
                 addView(label("${decimal(s.distanceKm)} km · ${elapsed(s.durationMs)} · Avg ${decimal(s.avgSpeedKmh)} · Max ${decimal(s.maxSpeedKmh)} · Score $scoreText", 13f).apply {
                     setTextColor(appPalette.onSurfaceMuted)
                 })
+                if (s.routePreview.isNotEmpty()) {
+                    addView(RoutePreviewView(this@MainActivity).apply {
+                        setPoints(s.routePreview)
+                        layoutParams = LinearLayout.LayoutParams(-1, dp(124)).apply { topMargin = dp(8) }
+                        setOnClickListener { openFleetRoute(s) }
+                    })
+                }
                 setOnClickListener { showFleetDetail(s) }
             }
             histBox.addView(card(inner))
         }
     }
 
+    private fun openFleetRoute(s: FleetSnapshot) {
+        val key = "fleet-${s.deviceId}-${s.tripId ?: s.updatedAtMs}"
+        RouteStore.putTransient(key, s.routePreview)
+        val scoreText = s.safetyScore?.let { "$it (${s.ratingBand})" } ?: "N/A"
+        startActivity(Intent(this, RouteMapActivity::class.java)
+            .putExtra(RouteMapActivity.EXTRA_TRANSIENT_KEY, key)
+            .putExtra(RouteMapActivity.EXTRA_TITLE, "${s.driverName} · ${s.deviceName}")
+            .putExtra(RouteMapActivity.EXTRA_SUBTITLE, "${decimal(s.distanceKm)} km · ${elapsed(s.durationMs)} · Score $scoreText"))
+    }
+
     private fun showFleetDetail(s: FleetSnapshot) {
         val scoreText = s.safetyScore?.let { "$it (${s.ratingBand})" } ?: "N/A"
         val alerts = if (s.activeAlerts.isNotEmpty()) s.activeAlerts.joinToString(" · ") else "None"
-        MaterialAlertDialogBuilder(this)
+        val builder = MaterialAlertDialogBuilder(this)
             .setTitle("${s.driverName} · ${s.deviceName}")
             .setMessage(
                 "State: ${s.state} · Alerts: $alerts\n" +
@@ -645,7 +706,10 @@ class MainActivity : AppCompatActivity() {
                 "Peak hrs: ${s.peakHoursEventCount} · Leisure hrs: ${s.leisureHoursEventCount}"
             )
             .setPositiveButton("Done", null)
-            .show()
+        if (s.routePreview.isNotEmpty()) {
+            builder.setNeutralButton("View route") { _, _ -> openFleetRoute(s) }
+        }
+        builder.show()
     }
 
     private fun driversPage() = column().apply {
@@ -789,46 +853,213 @@ class MainActivity : AppCompatActivity() {
         historyList?.submitList(rows)
     }
 
+    private inner class RoutePreviewView(context: android.content.Context) : View(context) {
+        private val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        private val gridPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            strokeWidth = dp(1).coerceAtLeast(1).toFloat() * 0.7f
+        }
+        private val linePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = dp(3).toFloat()
+            strokeCap = android.graphics.Paint.Cap.ROUND
+            strokeJoin = android.graphics.Paint.Join.ROUND
+        }
+        private val dotPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        private val dotStroke = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = dp(1).coerceAtLeast(1).toFloat() * 1.2f
+            color = android.graphics.Color.WHITE
+        }
+        private val path = android.graphics.Path()
+        private val rect = android.graphics.RectF()
+        private var points: List<RoutePoint> = emptyList()
+        private var liveMarker = false
+
+        fun setPoints(list: List<RoutePoint>, showLiveMarker: Boolean = false) {
+            points = list
+            liveMarker = showLiveMarker
+            invalidate()
+        }
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val radius = dp(14).toFloat()
+            rect.set(0f, 0f, w, h)
+            bgPaint.color = appPalette.surface
+            canvas.drawRoundRect(rect, radius, radius, bgPaint)
+
+            // Subtle map grid backdrop.
+            gridPaint.color = (appPalette.onSurfaceMuted and 0x00FFFFFF) or (if (appPalette.dark) 0x26000000 else 0x1E000000)
+            val step = dp(24).toFloat().coerceAtLeast(16f)
+            var gx = step
+            while (gx < w - dp(4)) {
+                canvas.drawLine(gx, dp(4).toFloat(), gx, h - dp(4).toFloat(), gridPaint)
+                gx += step
+            }
+            var gy = step
+            while (gy < h - dp(4)) {
+                canvas.drawLine(dp(4).toFloat(), gy, w - dp(4).toFloat(), gy, gridPaint)
+                gy += step
+            }
+
+            if (points.isEmpty()) return
+            var minLat = Double.POSITIVE_INFINITY
+            var maxLat = Double.NEGATIVE_INFINITY
+            var minLng = Double.POSITIVE_INFINITY
+            var maxLng = Double.NEGATIVE_INFINITY
+            points.forEach { p ->
+                if (p.lat < minLat) minLat = p.lat
+                if (p.lat > maxLat) maxLat = p.lat
+                if (p.lng < minLng) minLng = p.lng
+                if (p.lng > maxLng) maxLng = p.lng
+            }
+            val midLatRad = Math.toRadians((minLat + maxLat) * 0.5)
+            val cosLat = kotlin.math.cos(midLatRad).coerceAtLeast(0.1)
+            val spanX = ((maxLng - minLng) * cosLat).coerceAtLeast(1e-6)
+            val spanY = (maxLat - minLat).coerceAtLeast(1e-6)
+            val pad = dp(14).toFloat()
+            val drawW = (w - pad * 2f).coerceAtLeast(1f)
+            val drawH = (h - pad * 2f).coerceAtLeast(1f)
+            val scale = minOf(drawW / spanX, drawH / spanY)
+            val offsetX = (w - spanX * scale).toFloat() * 0.5f
+            val offsetY = (h - spanY * scale).toFloat() * 0.5f
+
+            fun px(p: RoutePoint): Float = offsetX + (((p.lng - minLng) * cosLat) * scale).toFloat()
+            fun py(p: RoutePoint): Float = offsetY + ((maxLat - p.lat) * scale).toFloat()
+
+            if (points.size > 1) {
+                path.reset()
+                path.moveTo(px(points.first()), py(points.first()))
+                for (i in 1 until points.size) {
+                    path.lineTo(px(points[i]), py(points[i]))
+                }
+                linePaint.color = appPalette.primary
+                canvas.drawPath(path, linePaint)
+            }
+
+            // Safety event dots along the preview path.
+            points.forEach { p ->
+                val ev = p.event ?: return@forEach
+                dotPaint.color = when (ev) {
+                    "HB" -> 0xFFE53935.toInt()
+                    "HA" -> 0xFFF59E0B.toInt()
+                    "JERK" -> 0xFFA855F7.toInt()
+                    "OSL" -> 0xFFD81B60.toInt()
+                    else -> appPalette.accent
+                }
+                val x = px(p)
+                val y = py(p)
+                val r = dp(3).toFloat()
+                canvas.drawCircle(x, y, r, dotPaint)
+                canvas.drawCircle(x, y, r, dotStroke)
+            }
+
+            // Start & End markers.
+            val sr = dp(4).toFloat() + 1f
+            val sx = px(points.first())
+            val sy = py(points.first())
+            dotPaint.color = 0xFF2E9E62.toInt()
+            canvas.drawCircle(sx, sy, sr, dotPaint)
+            canvas.drawCircle(sx, sy, sr, dotStroke)
+
+            if (points.size > 1) {
+                val ex = px(points.last())
+                val ey = py(points.last())
+                if (liveMarker) {
+                    // Subtle outer halo + crisp blue/accent dot for live current position.
+                    dotPaint.color = (appPalette.accent and 0x00FFFFFF) or 0x44000000
+                    canvas.drawCircle(ex, ey, sr + dp(5), dotPaint)
+                    dotPaint.color = appPalette.accent
+                    canvas.drawCircle(ex, ey, sr + dp(1), dotPaint)
+                    canvas.drawCircle(ex, ey, sr + dp(1), dotStroke)
+                } else {
+                    dotPaint.color = 0xFFC65D4E.toInt()
+                    canvas.drawCircle(ex, ey, sr, dotPaint)
+                    canvas.drawCircle(ex, ey, sr, dotStroke)
+                }
+            } else if (liveMarker && points.size == 1) {
+                val ex = px(points.first())
+                val ey = py(points.first())
+                dotPaint.color = (appPalette.accent and 0x00FFFFFF) or 0x44000000
+                canvas.drawCircle(ex, ey, sr + dp(5), dotPaint)
+                dotPaint.color = appPalette.accent
+                canvas.drawCircle(ex, ey, sr + dp(1), dotPaint)
+                canvas.drawCircle(ex, ey, sr + dp(1), dotStroke)
+            }
+        }
+    }
+
     private inner class TripAdapter : ListAdapter<Trip, TripHolder>(object : DiffUtil.ItemCallback<Trip>() {
         override fun areItemsTheSame(oldItem: Trip, newItem: Trip) = oldItem.id == newItem.id
         override fun areContentsTheSame(oldItem: Trip, newItem: Trip) = oldItem == newItem
     }) {
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): TripHolder {
-            val body = label("", 16f).apply { setPadding(dp(14), dp(12), dp(14), dp(12)) }
-            val item = card(body).apply { layoutParams = RecyclerView.LayoutParams(-1, -2).apply { bottomMargin = dp(8) } }
-            return TripHolder(item, body)
+            val container = column(12)
+            val body = label("", 16f).apply { setPadding(dp(2), 0, dp(2), dp(2)) }
+            val preview = RoutePreviewView(this@MainActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(-1, dp(124)).apply { topMargin = dp(8) }
+                visibility = View.GONE
+            }
+            container.addView(body)
+            container.addView(preview)
+            val item = card(container).apply { layoutParams = RecyclerView.LayoutParams(-1, -2).apply { bottomMargin = dp(10) } }
+            return TripHolder(item, body, preview)
         }
 
         override fun onBindViewHolder(holder: TripHolder, position: Int) {
             val t = getItem(position)
             val date = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(t.startTimeMs))
-            val scoreText = t.smoothnessScore?.let { "$it (${safetyBand(it)})" } ?: "N/A"
-            val sensorBadge = if (t.carImuAvailable) "Car IMU" else "Speed only"
-            val pdBadge = if (t.prolongedDrivingCount > 0) " · PD ${t.prolongedDrivingCount}" else ""
-            holder.body.text = "$date · ${t.driverName} · $sensorBadge\n" +
+            val scoreText = t.smoothnessScore?.let { "$it (${safetyBand(it)})" } ?: "—"
+            val pdBadge = if (t.prolongedDrivingCount > 0) " · Long drive" else ""
+            holder.body.text = "$date · ${t.driverName}\n" +
                 "${decimal(t.distanceKm)} km · ${elapsed(t.durationMs)}$pdBadge\n" +
-                "Avg ${decimal(t.avgSpeedKmh)} km/h · Max ${decimal(t.maxSpeedKmh)} km/h · Score $scoreText"
+                "Avg ${decimal(t.avgSpeedKmh)} · Max ${decimal(t.maxSpeedKmh)} km/h · Score $scoreText"
+
+            val openMap: () -> Unit = {
+                startActivity(Intent(this@MainActivity, RouteMapActivity::class.java)
+                    .putExtra(RouteMapActivity.EXTRA_TRIP_ID, t.id)
+                    .putExtra(RouteMapActivity.EXTRA_TITLE, "$date · ${t.driverName}")
+                    .putExtra(RouteMapActivity.EXTRA_SUBTITLE, "${decimal(t.distanceKm)} km · ${elapsed(t.durationMs)} · Score $scoreText"))
+            }
+
+            holder.preview.tag = t.id
+            holder.preview.visibility = View.GONE
+            if (RouteStore.exists(t.id)) {
+                RouteStore.load(t.id) { pts ->
+                    if (holder.preview.tag == t.id && pts.isNotEmpty()) {
+                        holder.preview.setPoints(pts)
+                        holder.preview.visibility = View.VISIBLE
+                    }
+                }
+                holder.preview.setOnClickListener { openMap() }
+            } else {
+                holder.preview.setOnClickListener(null)
+            }
+
             holder.itemView.setOnClickListener {
-                val totalEvents = t.harshBrakeCount + t.rapidAccelCount + t.sharpCornerCount +
-                    t.accelBeforeTurnCount + t.brakeAfterTurnCount + t.overSpeedCount +
-                    t.frequentAccelBrakeCount + t.bumpCount + t.prolongedDrivingCount
-                val leisureEvents = (totalEvents - t.peakHoursEventCount).coerceAtLeast(0)
-                MaterialAlertDialogBuilder(this@MainActivity).setTitle(date)
+                val builder = MaterialAlertDialogBuilder(this@MainActivity).setTitle(date)
                     .setMessage(
-                        "Safety score: $scoreText · Sensor: $sensorBadge\n" +
+                        "Score: $scoreText\n" +
                         "Moving ${elapsed(t.movingTimeMs)} · Idle ${elapsed(t.idleTimeMs)} · Stops ${t.stopsCount}\n\n" +
-                        "HB ${t.harshBrakeCount} · HA ${t.rapidAccelCount} · HT ${t.sharpCornerCount} · Bumps ${t.bumpCount}\n" +
-                        "ABT ${t.accelBeforeTurnCount} · BAT ${t.brakeAfterTurnCount} · FAB ${t.frequentAccelBrakeCount}\n" +
-                        "OSL ${t.overSpeedCount} (${elapsed(t.overSpeedMs)})" +
-                        (if (t.prolongedDrivingCount > 0) " · PD ${t.prolongedDrivingCount} (3h+ alert)" else " · PD 0") + "\n" +
-                        "Peak hrs events: ${t.peakHoursEventCount} · Leisure hrs: $leisureEvents"
+                        "Hard brakes: ${t.harshBrakeCount}\n" +
+                        "Rapid accel: ${t.rapidAccelCount}\n" +
+                        "Jerks: ${t.jerkCount}\n" +
+                        "Speed limit alerts: ${t.overSpeedCount} (${elapsed(t.overSpeedMs)})" +
+                        (if (t.prolongedDrivingCount > 0) "\nLong drive alerts: ${t.prolongedDrivingCount}" else "")
                     )
-                    .setPositiveButton("Done", null).show()
+                    .setPositiveButton("Done", null)
+                if (RouteStore.exists(t.id)) {
+                    builder.setNeutralButton("Open map") { _, _ -> openMap() }
+                }
+                builder.show()
             }
         }
     }
 
-    private class TripHolder(view: View, val body: TextView) : RecyclerView.ViewHolder(view)
+    private class TripHolder(view: View, val body: TextView, val preview: RoutePreviewView) : RecyclerView.ViewHolder(view)
 
     private fun reportPage() = column().apply {
         addView(selector(listOf("Today", "This Week", "This Month", "All Time"), reportRange) { reportRange = it; showPage() })
@@ -855,12 +1086,11 @@ class MainActivity : AppCompatActivity() {
             }
         }) else summaries.forEach { addView(it) }
         if (trips.isNotEmpty()) {
-            val leisureEvents = (report.totalEvents - report.peakEvents).coerceAtLeast(0)
             addView(card(column().apply {
-                addView(label("Safety event breakdown", 19f))
-                addView(label("HB ${report.hb} · HA ${report.ha} · HT ${report.ht} · ABT ${report.abt} · BAT ${report.bat}"))
-                addView(label("OSL ${report.oslCount} (${elapsed(report.oslMs)}) · FAB ${report.fab} · PD ${report.pd}"))
-                addView(label("Peak hrs events: ${report.peakEvents} · Leisure hrs: $leisureEvents"))
+                addView(label("Driving events", 19f))
+                addView(label("Hard brakes ${report.hb} · Rapid accel ${report.ha} · Jerks ${report.jerk}"))
+                addView(label("Speed limit ${report.oslCount} (${elapsed(report.oslMs)})" +
+                    if (report.pd > 0) " · Long drives ${report.pd}" else ""))
             }))
             val bars = if (reportByTrip) trips.take(14).asReversed().map { dateLabel(it.day()) to it.distanceKm }
             else trips.groupBy { it.day() }.toSortedMap().entries.toList().takeLast(14)
@@ -924,72 +1154,89 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun settingsPage() = column().apply {
-        addView(label("App updates", 22f))
-        addView(button("Open Google Play") { updates.openPlay() })
-        addView(button("Check GitHub for an APK update") { updates.check() })
-        addView(button("Update diagnostics") { updates.showSource() })
-        addView(label("Appearance", 22f))
-        addView(themedSwitch("Match phone colors", GvSettings.matchPhone(this@MainActivity)) { enabled ->
-            GvSettings.set(this@MainActivity, "dynamic", enabled); recreate()
-        }.apply { isEnabled = Build.VERSION.SDK_INT >= 31 })
-        addView(label("App & HUD theme"))
-        val themeNames = GvTheme.presets.map { it.name }
-        val currentTheme = themeNames.indexOf(GvSettings.accentTheme(this@MainActivity)).coerceAtLeast(0)
-        addView(selector(themeNames, currentTheme) { index ->
-            GvSettings.setAccentTheme(this@MainActivity, themeNames[index])
-            recreate()
-        })
-        addView(label("Applies across the entire phone app, car HUD, and widget (when phone colors are off). Light and dark follow the system."))
-        addView(label("Sensors & alerts", 22f))
-        addView(button(if (granted(carSpeed)) "Car speed permission granted" else "Grant car speed permission") {
-            permissions.launch(arrayOf(carSpeed))
-        }.apply { isEnabled = !granted(carSpeed) })
-        if (Build.VERSION.SDK_INT >= 33) addView(button("Enable trip notifications") {
-            permissions.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
-        }.apply { isEnabled = !granted(Manifest.permission.POST_NOTIFICATIONS) })
-        addView(themedSwitch("Ask for driver on Android Auto connect", GvSettings.promptDriver(this@MainActivity)) { enabled ->
-            GvSettings.setPromptDriver(this@MainActivity, enabled)
-        })
-        addView(label("Opens the driver picker once per connection and returns to the home screen after selection."))
-        addView(themedSwitch("Auto-start trip above 15 km/h", GvSettings.autoStart(this@MainActivity)) { enabled ->
-            GvSettings.setAutoStart(this@MainActivity, enabled)
-        })
-        addView(label("Starts recording automatically when vehicle speed rises above 15 km/h while Android Auto is connected."))
-        addView(label("Speed limit alert (OSL)", 22f))
-        val limitValues = SafetyConfig.speedLimitOptions
-        val limitLabels = limitValues.map { if (it == 0) "Off" else "$it km/h" }
-        val currentLimit = limitValues.indexOf(GvSettings.speedLimitKmh(this@MainActivity)).coerceAtLeast(0)
-        addView(selector(limitLabels, currentLimit) { index ->
-            GvSettings.setSpeedLimitKmh(this@MainActivity, limitValues[index])
-            showPage()
-        })
-        addView(themedSwitch("Peak hours weighting", GvSettings.peakWeighting(this@MainActivity)) { enabled ->
-            GvSettings.setPeakWeighting(this@MainActivity, enabled)
-        })
-        addView(label("Uses local device time only (08:00–11:00 and 17:00–21:00 = Peak Hrs). No GPS or traffic APIs."))
-        addView(label("Auto-pause delay", 22f))
-        val autoPauseValues = GvSettings.autoPauseOptions
-        val autoPauseLabels = autoPauseValues.map { seconds ->
-            when (seconds) {
-                0 -> "Off (manual only)"
-                60 -> "1 minute"
-                120 -> "2 minutes (default)"
-                else -> "$seconds seconds"
+        addView(card(column(16).apply {
+            addView(label("Appearance", 19f))
+            addView(themedSwitch("Match phone colors", GvSettings.matchPhone(this@MainActivity)) { enabled ->
+                GvSettings.set(this@MainActivity, "dynamic", enabled); recreate()
+            }.apply { isEnabled = Build.VERSION.SDK_INT >= 31 })
+            val themeNames = GvTheme.presets.map { it.name }
+            val currentTheme = themeNames.indexOf(GvSettings.accentTheme(this@MainActivity)).coerceAtLeast(0)
+            addView(selector(themeNames, currentTheme) { index ->
+                GvSettings.setAccentTheme(this@MainActivity, themeNames[index])
+                recreate()
+            })
+        }))
+
+        addView(card(column(16).apply {
+            addView(label("Driving", 19f))
+            addView(themedSwitch("Pick driver on connect", GvSettings.promptDriver(this@MainActivity)) { enabled ->
+                GvSettings.setPromptDriver(this@MainActivity, enabled)
+            })
+            addView(themedSwitch("Auto-start above 15 km/h", GvSettings.autoStart(this@MainActivity)) { enabled ->
+                GvSettings.setAutoStart(this@MainActivity, enabled)
+            })
+            addView(themedSwitch("Peak hours weighting", GvSettings.peakWeighting(this@MainActivity)) { enabled ->
+                GvSettings.setPeakWeighting(this@MainActivity, enabled)
+            })
+            addView(label("Speed limit alert", 13f).apply { setTextColor(appPalette.onSurfaceMuted) })
+            val limitValues = SafetyConfig.speedLimitOptions
+            val limitLabels = limitValues.map { if (it == 0) "Off" else "$it km/h" }
+            val currentLimit = limitValues.indexOf(GvSettings.speedLimitKmh(this@MainActivity)).coerceAtLeast(0)
+            addView(selector(limitLabels, currentLimit) { index ->
+                GvSettings.setSpeedLimitKmh(this@MainActivity, limitValues[index])
+                showPage()
+            })
+            addView(label("Auto-pause", 13f).apply { setTextColor(appPalette.onSurfaceMuted) })
+            val autoPauseValues = GvSettings.autoPauseOptions
+            val autoPauseLabels = autoPauseValues.map { seconds ->
+                when (seconds) {
+                    0 -> "Off"
+                    60 -> "1 minute"
+                    120 -> "2 minutes"
+                    else -> "$seconds seconds"
+                }
             }
+            val currentAutoPause = autoPauseValues.indexOf(GvSettings.autoPauseSeconds(this@MainActivity)).coerceAtLeast(0)
+            addView(selector(autoPauseLabels, currentAutoPause) { index ->
+                GvSettings.setAutoPauseSeconds(this@MainActivity, autoPauseValues[index])
+                showPage()
+            })
+        }))
+
+        val needSpeed = !granted(carSpeed)
+        val needLoc = !granted(Manifest.permission.ACCESS_FINE_LOCATION) &&
+            !granted(Manifest.permission.ACCESS_COARSE_LOCATION)
+        val needNotif = Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)
+        if (needSpeed || needLoc || needNotif) {
+            addView(card(column(16).apply {
+                addView(label("Permissions", 19f))
+                if (needSpeed) addView(button("Allow car speed") {
+                    permissions.launch(arrayOf(carSpeed))
+                })
+                if (needLoc) addView(button("Allow location (live map)") {
+                    permissions.launch(arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    ))
+                })
+                if (needNotif) addView(button("Allow notifications") {
+                    permissions.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                })
+            }))
         }
-        val currentAutoPause = autoPauseValues.indexOf(GvSettings.autoPauseSeconds(this@MainActivity)).coerceAtLeast(0)
-        addView(selector(autoPauseLabels, currentAutoPause) { index ->
-            GvSettings.setAutoPauseSeconds(this@MainActivity, autoPauseValues[index])
-            showPage()
-        })
-        addView(label("Pauses a trip after continuous near-zero vehicle speed (≤ 1 km/h) and resumes on motion. Long traffic stops can also trigger auto-pause. AndroidX Car App 1.4.0 does not expose a projected parking brake or gear feed."))
-        addView(button("Clear all saved trips") {
-            MaterialAlertDialogBuilder(this@MainActivity).setTitle("Clear all saved trips?")
-                .setMessage("Trips from every driver will be deleted.").setNegativeButton("Cancel", null)
-                .setPositiveButton("Delete") { _, _ ->
-                    TripStore.clear { notice(if (it) "Trips cleared" else "Could not clear trips") }
-                }.show()
-        })
+
+        addView(card(column(16).apply {
+            addView(label("App", 19f))
+            addView(button("Check for updates") { updates.check() })
+            addView(button("Clear all saved trips") {
+                MaterialAlertDialogBuilder(this@MainActivity).setTitle("Clear all saved trips?")
+                    .setMessage("Trips and routes from every driver will be deleted.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Delete") { _, _ ->
+                        TripStore.clear { notice(if (it) "Trips cleared" else "Could not clear trips") }
+                    }.show()
+            })
+        }))
     }
 
     private fun resolveAppPalette(dark: Boolean): AppPalette {

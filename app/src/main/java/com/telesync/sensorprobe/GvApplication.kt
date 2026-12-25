@@ -8,8 +8,6 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import androidx.car.app.notification.CarAppExtender
-import androidx.car.app.notification.CarPendingIntent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.google.android.material.color.DynamicColors
@@ -20,11 +18,13 @@ class GvApplication : Application() {
         super.onCreate()
         DriverRepository.initialize(this)
         TripStore.initialize(this)
+        RouteStore.initialize(this)
         VehicleConnection.initialize(this)
         TripEngine.setAutoPauseDelayMs(GvSettings.autoPauseSeconds(this) * 1000L)
         TripEngine.setAutoStartEnabled(GvSettings.autoStart(this))
         TripEngine.setSpeedLimitKmh(GvSettings.speedLimitKmh(this))
         TripEngine.setPeakWeightingEnabled(GvSettings.peakWeighting(this))
+        TripEngine.setRouteRecordingEnabled(GvSettings.routeRecording(this))
         DriverPrompt.setEnabled(GvSettings.promptDriver(this))
         GvTheme.select(GvSettings.accentTheme(this))
         FleetManager.initialize(this)
@@ -79,6 +79,10 @@ object GvSettings {
         prefs(context).edit().putBoolean("peak_weighting", enabled).apply()
         TripEngine.setPeakWeightingEnabled(enabled)
     }
+    fun routeRecording(context: Context): Boolean = true
+    fun setRouteRecording(context: Context, enabled: Boolean) {
+        TripEngine.setRouteRecordingEnabled(true, context)
+    }
 }
 
 class StopTripReceiver : BroadcastReceiver() {
@@ -125,8 +129,8 @@ object TripNotification {
         val stop = PendingIntent.getBroadcast(context, 81, Intent(context, StopTripReceiver::class.java).setAction(STOP), flags)
         val title = if (TripEngine.state == TripEngine.State.PAUSED) "GV-Connect · Paused" else "GV-Connect · Recording"
         val alert = TripEngine.activeAlertBadge
-        val details = String.format(Locale.US, "%s · %s · %.2f km",
-            elapsed(trip.durationMs), TripEngine.speedText, trip.distanceKm) +
+        val details = String.format(Locale.US, "%s · %.2f km",
+            elapsed(trip.durationMs), trip.distanceKm) +
             (alert?.let { " · $it" }.orEmpty())
         val icon = R.drawable.ic_launcher_monochrome
         val builder = NotificationCompat.Builder(context, CHANNEL)
@@ -135,15 +139,6 @@ object TripNotification {
             .setOnlyAlertOnce(true).setContentIntent(phoneView)
         if (!TripEngine.autoPaused) builder.addAction(icon, TripEngine.pauseAction, stop)
         builder.addAction(icon, "View Trip", phoneView)
-        if (VehicleConnection.connected) {
-            val view = CarPendingIntent.getCarApp(context, 82, Intent(context, SensorProbeService::class.java), flags)
-            val carStop = CarPendingIntent.getCarApp(context, 83,
-                Intent(context, SensorProbeService::class.java).setAction(STOP), flags)
-            val car = CarAppExtender.Builder().setChannelId(CHANNEL).setSmallIcon(icon)
-                .setContentTitle(title).setContentText(details).setContentIntent(view)
-            if (!TripEngine.autoPaused) car.addAction(icon, TripEngine.pauseAction, carStop)
-            builder.extend(car.addAction(icon, "View Trip", view).build())
-        }
         try {
             manager.notify(ID, builder.build())
         } catch (_: SecurityException) {

@@ -20,7 +20,8 @@ data class Trip(
     val frequentAccelBrakeCount: Int = 0,
     val prolongedDrivingCount: Int = 0,
     val peakHoursEventCount: Int = 0,
-    val carImuAvailable: Boolean = false
+    val carImuAvailable: Boolean = false,
+    val jerkCount: Int = 0
 )
 
 internal object TripJson {
@@ -75,6 +76,7 @@ internal object TripJson {
         .put("prolongedDrivingCount", t.prolongedDrivingCount)
         .put("peakHoursEventCount", t.peakHoursEventCount)
         .put("carImuAvailable", t.carImuAvailable)
+        .put("jerkCount", t.jerkCount)
 
     fun decode(o: JSONObject, index: Int): Trip = with(o) {
         val start = optLong("startTimeMs", optLong("startTimestamp"))
@@ -89,7 +91,8 @@ internal object TripJson {
             optInt("accelBeforeTurnCount", 0), optInt("brakeAfterTurnCount", 0),
             optInt("overSpeedCount", 0), optLong("overSpeedMs", 0L),
             optInt("frequentAccelBrakeCount", 0), optInt("prolongedDrivingCount", 0),
-            optInt("peakHoursEventCount", 0), optBoolean("carImuAvailable", false))
+            optInt("peakHoursEventCount", 0), optBoolean("carImuAvailable", false),
+            optInt("jerkCount", 0))
     }
 }
 
@@ -142,6 +145,7 @@ object TripStore {
     }
 
     fun clear(done: (Boolean) -> Unit) = update(done) {
+        RouteStore.clearAll()
         JSONArray().also { Disk.write(file, it) }
     }
 

@@ -183,7 +183,7 @@ class TripTest {
     }
 
     @Test fun safetyScoreEligibilityPeakWeightingAndBandsWork() {
-        assertNull(safetyScore(1.9, 0, 0, 0, 0, 0, 0, 0, 0L, 0, 0, true))
+        assertNull(safetyScore(0.15, 0, 0, 0, 0, 0, 0, 0, 0L, 0, 0, true))
         val leisure = safetyScore(10.0, 2, 0, 1, 0, 0, 0, 0, 0L, 0, 0, true)
         val peak = safetyScore(10.0, 2, 0, 1, 0, 0, 0, 0, 0L, 0, 3, true)
         val unweighted = safetyScore(10.0, 2, 0, 1, 0, 0, 0, 0, 0L, 0, 3, false)
@@ -227,7 +227,79 @@ class TripTest {
         assertTrue(lines[0].contains("ABT (Accel before turn)"))
         assertTrue(lines[0].contains("Rating band"))
         assertTrue(lines[1].contains("\"Excellent\""))
-        assertTrue(lines[1].contains(",1,2,3,12000,1,1,4,true,\"Excellent\""))
+        assertTrue(lines[1].contains(",1,2,3,12000,1,1,4,true,\"Excellent\",0"))
+    }
+
+    @Test fun speedDerivedAccelerationAndJerkScoreWithoutCarImu() {
+        assertFalse(SafetyConfig.USE_CAR_IMU_FOR_SCORING)
+        val meter = TripMeter(0, 100, driver)
+        // Cruise at 10 m/s for 25s (0.25 km) so trip exceeds 0.2 km score floor.
+        var t = 0L
+        repeat(5) {
+            meter.sample(t, 10.0)
+            t += 5000L
+        }
+        meter.sample(t, 10.0) // t = 25_000 ms
+        t += 1000L
+        // Realistic Grand Vitara acceleration (+2.4 m/s^2 in 1s -> below old 3.0 threshold!)
+        meter.sample(t, 12.4)
+        assertEquals(0.45 * 2.4, meter.currentAccelMps2!!, 1e-6)
+        t += 1000L
+        // Sudden reversal to hard brake (-2.6 m/s^2 -> jerk = -5.0 m/s^3)
+        meter.sample(t, 9.8)
+        t += 1000L
+        // Impossible glitch jump (100 m/s in 1s) must be ignored.
+        meter.sample(t, 109.8)
+        val trip = meter.snapshot(t, t + 100, true)
+        assertFalse(trip.carImuAvailable)
+        assertEquals(1, trip.rapidAccelCount)
+        assertEquals(1, trip.harshBrakeCount)
+        assertEquals(1, trip.jerkCount)
+        assertNotNull(trip.smoothnessScore)
+        assertTrue(trip.smoothnessScore!! < 100)
+        // Smoothness also drops smoothly from jerk alone without extreme HB/HA.
+        val jerkScore = safetyScore(10.0, 0, 0, 0, 0, 0, 0, 0, 0L, 0, 0, false, jerkCount = 3)
+        assertEquals(94, jerkScore)
+    }
+
+    @Test fun routeMathFiltersNoiseThinsPointsAndRoundTripsJson() {
+        assertFalse(RouteMath.isUsableFix(0.0, 0.0, 5.0))
+        assertFalse(RouteMath.isUsableFix(17.385, 78.486, 50.0)) // accuracy > 35m rejected
+        assertFalse(RouteMath.isUsableFix(Double.NaN, 78.486, 5.0))
+        assertTrue(RouteMath.isUsableFix(17.385, 78.486, 10.0))
+
+        val points = mutableListOf<RoutePoint>()
+        RouteMath.appendWithCap(points, RoutePoint(1000L, 17.38500, 78.48600, 10.0))
+        // Stationary jitter (< 2m) dropped even after 5s.
+        RouteMath.appendWithCap(points, RoutePoint(6000L, 17.38501, 78.48600, 0.0))
+        assertEquals(1, points.size)
+        // Event point always kept even at same coordinate.
+        RouteMath.appendWithCap(points, RoutePoint(6500L, 17.38501, 78.48600, 12.0, "HB"))
+        assertEquals(2, points.size)
+        // Moving > 8m kept.
+        RouteMath.appendWithCap(points, RoutePoint(7500L, 17.38515, 78.48600, 12.0))
+        assertEquals(3, points.size)
+
+        val encoded = RouteJson.encode(points)
+        val decoded = RouteJson.decode(encoded)
+        assertEquals(points, decoded)
+        assertEquals("HB", decoded[1].event)
+        assertNull(decoded[0].event)
+
+        // Downsampling for Fleet caps size while keeping start, end, and events.
+        val longRoute = List(150) { i ->
+            RoutePoint(1000L + i * 1000L, 17.38 + i * 0.0002, 78.48 + i * 0.0002, 12.0, if (i == 42) "OSL" else null)
+        }
+        val preview = RouteMath.downsampleForPreview(longRoute, maxPoints = 60)
+        assertTrue(preview.size <= 60)
+        assertEquals(1000L, preview.first().tMs)
+        assertEquals(longRoute.last().tMs, preview.last().tMs)
+        assertTrue(preview.any { it.event == "OSL" })
+
+        val fleetNoRoute = FleetSnapshot.fromTrip("d1", "Phone", null, "Alex", "IDLE", emptyList(), false, 1L)
+        assertFalse(FleetJson.encode(fleetNoRoute).has("routePreview"))
+        val fleetWithRoute = fleetNoRoute.copy(routePreview = preview)
+        assertEquals(preview, FleetJson.decode(FleetJson.encode(fleetWithRoute)).routePreview)
     }
 
     @Test fun fleetSnapshotRoundTripsOmitsPrivateFieldsAndEncryptsWithCode() {
